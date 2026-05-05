@@ -39,14 +39,15 @@ export default function FullGameTrainer() {
     }
   }, [moveHistory]);
 
-  const endGame = useCallback((outcome: GameResult) => {
+  const endGame = useCallback((outcome: GameResult, reason?: string) => {
     setGameStatus('ended');
     setResult(outcome);
 
+    const drawMsg = reason ? `Draw — ${reason}.` : "It's a draw.";
     const msgs: Record<GameResult, string> = {
       win: 'You win! Well played.',
       loss: 'The AI wins this time.',
-      draw: "It's a draw.",
+      draw: drawMsg,
     };
     setResultMessage(msgs[outcome]);
 
@@ -89,7 +90,7 @@ export default function FullGameTrainer() {
 
     const delay = 350 + Math.random() * 350;
     const timer = setTimeout(() => {
-      if (game.isGameOver()) {
+      if (game.isGameOver() || game.isThreefoldRepetition()) {
         isThinkingRef.current = false;
         setIsAIThinking(false);
         return;
@@ -103,7 +104,9 @@ export default function FullGameTrainer() {
           setLastMove({ from: m.from, to: m.to });
           setMoveHistory((prev) => [...prev, m.san]);
           if (next.isCheckmate()) endGame('loss');
-          else if (next.isDraw() || next.isStalemate()) endGame('draw');
+          else if (next.isThreefoldRepetition()) endGame('draw', 'threefold repetition');
+          else if (next.isStalemate()) endGame('draw', 'stalemate');
+          else if (next.isDraw()) endGame('draw', 'insufficient material');
         }
       }
       isThinkingRef.current = false;
@@ -179,7 +182,9 @@ export default function FullGameTrainer() {
     setOptionSquares({});
     setMoveHistory((prev) => [...prev, m.san]);
     if (next.isCheckmate()) endGame('win');
-    else if (next.isDraw() || next.isStalemate()) endGame('draw');
+    else if (next.isThreefoldRepetition()) endGame('draw', 'threefold repetition');
+    else if (next.isStalemate()) endGame('draw', 'stalemate');
+    else if (next.isDraw()) endGame('draw', 'insufficient material');
   };
 
   const onPieceDrop = (from: string, to: string) => {
