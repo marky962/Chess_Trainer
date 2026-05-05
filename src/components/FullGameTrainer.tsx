@@ -1,12 +1,23 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Chessboard } from 'react-chessboard';
+import type { Arrow } from 'react-chessboard/dist/chessboard/types';
 import { Chess } from 'chess.js';
 import { GameTrainerStats } from '../types';
-import { getAIMove, SKILL_LABELS, SKILL_COLORS } from '../utils/chessAI';
+import {
+  getAIMove, analyzePosition, SKILL_LABELS, SKILL_COLORS,
+  QUALITY_LABEL, QUALITY_COLOR, PositionAnalysis,
+} from '../utils/chessAI';
 import { loadGameStats, saveGameStats } from '../utils/storage';
 
-type GameStatus = 'setup' | 'playing' | 'ended';
+type GameStatus = 'setup' | 'playing' | 'ended' | 'review';
 type GameResult = 'win' | 'loss' | 'draw';
+
+interface MoveRecord {
+  from: string;
+  to: string;
+  san: string;
+  color: 'w' | 'b';
+}
 
 export default function FullGameTrainer() {
   const [gameStats, setGameStats] = useState<GameTrainerStats>(() => loadGameStats());
@@ -20,49 +31,57 @@ export default function FullGameTrainer() {
   const [resultMessage, setResultMessage] = useState('');
   const [levelChangeMsg, setLevelChangeMsg] = useState('');
   const [isAIThinking, setIsAIThinking] = useState(false);
-  const [moveHistory, setMoveHistory] = useState<string[]>([]);
   const [lastMove, setLastMove] = useState<{ from: string; to: string } | null>(null);
   const [optionSquares, setOptionSquares] = useState<Record<string, object>>({});
   const [selectedSquare, setSelectedSquare] = useState<string | null>(null);
   const [boardFlipped, setBoardFlipped] = useState(false);
 
+  // Full game history — populated during play, used in review
+  const [gamePositions, setGamePositions] = useState<string[]>([]);  // FEN after each move; [0] = start
+  const [gameMoves, setGameMoves] = useState<MoveRecord[]>([]);      // one per position transition
+
+  // Review / analysis state
+  const [reviewIndex, setReviewIndex] = useState(0);  // which position we're viewing
+  const [analysisResults, setAnalysisResults] = useState<PositionAnalysis[]>([]);
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [analyzeProgress, setAnalyzeProgress] = useState(0);
+
   const isThinkingRef = useRef(false);
   const moveListRef = useRef<HTMLDivElement>(null);
+  const reviewListRef = useRef<HTMLDivElement>(null);
 
   const aiColor = playerColor === 'w' ? 'b' : 'w';
   const effectiveLevel = adaptiveMode ? gameStats.skillLevel : manualLevel;
+  const levelColor = SKILL_COLORS[effectiveLevel];
 
-  // Auto-scroll move list
+  // Auto-scroll move list during play
   useEffect(() => {
-    if (moveListRef.current) {
-      moveListRef.current.scrollTop = moveListRef.current.scrollHeight;
+    if (moveListRef.current) moveListRef.current.scrollTop = moveListRef.current.scrollHeight;
+  }, [gameMoves]);
+
+  // Auto-scroll to current move in review
+  useEffect(() => {
+    if (reviewListRef.current && gameStatus === 'review') {
+      const active = reviewListRef.current.querySelector('.review-move-item.active');
+      active?.scrollIntoView({ block: 'nearest' });
     }
-  }, [moveHistory]);
+  }, [reviewIndex, gameStatus]);
 
   const endGame = useCallback((outcome: GameResult, reason?: string) => {
     setGameStatus('ended');
     setResult(outcome);
-
     const drawMsg = reason ? `Draw — ${reason}.` : "It's a draw.";
-    const msgs: Record<GameResult, string> = {
-      win: 'You win! Well played.',
-      loss: 'The AI wins this time.',
-      draw: drawMsg,
-    };
-    setResultMessage(msgs[outcome]);
+    setResultMessage({ win: 'You win! Well played.', loss: 'The AI wins this time.', draw: drawMsg }[outcome]);
 
     setGameStats((prev) => {
       const newLevel =
         outcome === 'win' ? Math.min(5, prev.skillLevel + 1) :
-        outcome === 'loss' ? Math.max(1, prev.skillLevel - 1) :
-        prev.skillLevel;
+        outcome === 'loss' ? Math.max(1, prev.skillLevel - 1) : prev.skillLevel;
 
       if (adaptiveMode && newLevel !== prev.skillLevel) {
-        setLevelChangeMsg(
-          outcome === 'win'
-            ? `Level up! Now facing ${SKILL_LABELS[newLevel]}`
-            : `Adjusted to ${SKILL_LABELS[newLevel]}`
-        );
+        setLevelChangeMsg(outcome === 'win'
+          ? `Level up! Now facing ${SKILL_LABELS[newLevel]}`
+          : `Adjusted to ${SKILL_LABELS[newLevel]}`);
       } else {
         setLevelChangeMsg('');
       }
@@ -82,13 +101,12 @@ export default function FullGameTrainer() {
   useEffect(() => {
     if (gameStatus !== 'playing') return;
     if (game.turn() !== aiColor) return;
-    if (game.isGameOver()) return;
+    if (game.isGameOver() || game.isThreefoldRepetition()) return;
     if (isThinkingRef.current) return;
 
     isThinkingRef.current = true;
     setIsAIThinking(true);
 
-    const delay = 350 + Math.random() * 350;
     const timer = setTimeout(() => {
       if (game.isGameOver() || game.isThreefoldRepetition()) {
         isThinkingRef.current = false;
@@ -100,9 +118,11 @@ export default function FullGameTrainer() {
         const next = new Chess(game.fen());
         const m = next.move({ from: aiMove.from, to: aiMove.to, promotion: aiMove.promotion });
         if (m) {
+          const record: MoveRecord = { from: m.from, to: m.to, san: m.san, color: m.color as 'w' | 'b' };
+          setGamePositions((prev) => [...prev, next.fen()]);
+          setGameMoves((prev) => [...prev, record]);
           setGame(next);
           setLastMove({ from: m.from, to: m.to });
-          setMoveHistory((prev) => [...prev, m.san]);
           if (next.isCheckmate()) endGame('loss');
           else if (next.isThreefoldRepetition()) endGame('draw', 'threefold repetition');
           else if (next.isStalemate()) endGame('draw', 'stalemate');
@@ -111,17 +131,14 @@ export default function FullGameTrainer() {
       }
       isThinkingRef.current = false;
       setIsAIThinking(false);
-    }, delay);
+    }, 350 + Math.random() * 350);
 
-    return () => {
-      clearTimeout(timer);
-      isThinkingRef.current = false;
-      setIsAIThinking(false);
-    };
+    return () => { clearTimeout(timer); isThinkingRef.current = false; setIsAIThinking(false); };
   }, [game, gameStatus, aiColor, effectiveLevel, endGame]);
 
   const startGame = (color: 'w' | 'b' | 'random') => {
     const chosen: 'w' | 'b' = color === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : color;
+    const startFen = new Chess().fen();
     setPlayerColor(chosen);
     setBoardFlipped(chosen === 'b');
     setGame(new Chess());
@@ -129,13 +146,38 @@ export default function FullGameTrainer() {
     setResult(null);
     setResultMessage('');
     setLevelChangeMsg('');
-    setMoveHistory([]);
+    setGamePositions([startFen]);
+    setGameMoves([]);
+    setAnalysisResults([]);
     setLastMove(null);
     setOptionSquares({});
     setSelectedSquare(null);
     isThinkingRef.current = false;
   };
 
+  const startReview = useCallback(() => {
+    setGameStatus('review');
+    setReviewIndex(0);
+    setIsAnalyzing(true);
+    setAnalyzeProgress(0);
+    setAnalysisResults([]);
+
+    // Defer analysis so the UI transitions first
+    setTimeout(() => {
+      const results: PositionAnalysis[] = [];
+      // Analyze every position except the final one (no move to play from there)
+      for (let i = 0; i < gameMoves.length; i++) {
+        const chess = new Chess(gamePositions[i]);
+        const played = gameMoves[i];
+        results.push(analyzePosition(chess, { from: played.from, to: played.to }, 2));
+        setAnalyzeProgress(i + 1);
+      }
+      setAnalysisResults(results);
+      setIsAnalyzing(false);
+    }, 60);
+  }, [gamePositions, gameMoves]);
+
+  // Helpers for player interaction
   const getHighlightSquares = (square: string, chess: Chess): Record<string, object> => {
     const moves = chess.moves({ square: square as never, verbose: true });
     const h: Record<string, object> = {};
@@ -176,11 +218,13 @@ export default function FullGameTrainer() {
       }
       return;
     }
+    const record: MoveRecord = { from: m.from, to: m.to, san: m.san, color: m.color as 'w' | 'b' };
+    setGamePositions((prev) => [...prev, next.fen()]);
+    setGameMoves((prev) => [...prev, record]);
     setGame(next);
     setLastMove({ from: m.from, to: m.to });
     setSelectedSquare(null);
     setOptionSquares({});
-    setMoveHistory((prev) => [...prev, m.san]);
     if (next.isCheckmate()) endGame('win');
     else if (next.isThreefoldRepetition()) endGame('draw', 'threefold repetition');
     else if (next.isStalemate()) endGame('draw', 'stalemate');
@@ -193,7 +237,7 @@ export default function FullGameTrainer() {
     return true;
   };
 
-  const getCustomSquareStyles = () => {
+  const getPlayingSquareStyles = () => {
     const s: Record<string, object> = { ...optionSquares };
     if (lastMove) {
       s[lastMove.from] = { background: 'rgba(255,255,0,0.3)' };
@@ -202,56 +246,87 @@ export default function FullGameTrainer() {
     return s;
   };
 
-  const movePairs = () => {
-    const pairs: { num: number; white: string; black: string }[] = [];
-    for (let i = 0; i < moveHistory.length; i += 2) {
-      pairs.push({ num: i / 2 + 1, white: moveHistory[i] ?? '', black: moveHistory[i + 1] ?? '' });
+  // ── Review helpers ────────────────────────────────────────────────────────
+  const reviewFen = gamePositions[reviewIndex] ?? new Chess().fen();
+  const reviewLastMove = reviewIndex > 0 ? gameMoves[reviewIndex - 1] : null;
+  const reviewAnalysis = analysisResults[reviewIndex] ?? null;  // analysis of current position
+  const reviewPlayedMove = gameMoves[reviewIndex] ?? null;      // move actually played from here
+
+  const getReviewSquareStyles = (): Record<string, object> => {
+    const s: Record<string, object> = {};
+    if (reviewLastMove) {
+      s[reviewLastMove.from] = { background: 'rgba(255,255,0,0.25)' };
+      s[reviewLastMove.to] = { background: 'rgba(255,255,0,0.25)' };
+    }
+    return s;
+  };
+
+  // Arrow: green for best move (if different from what was played), orange for played move
+  const getReviewArrows = (): Arrow[] => {
+    if (!reviewAnalysis || !reviewPlayedMove || !reviewAnalysis.bestMove) return [];
+    const arrows: Arrow[] = [];
+    const best = reviewAnalysis.bestMove;
+    const played = reviewPlayedMove;
+
+    if (!reviewAnalysis.isBestMove) {
+      arrows.push([played.from, played.to, 'rgba(245, 158, 11, 0.85)'] as Arrow);
+      arrows.push([best.from, best.to, 'rgba(34, 197, 94, 0.9)'] as Arrow);
+    } else {
+      arrows.push([played.from, played.to, 'rgba(251, 191, 36, 0.9)'] as Arrow);
+    }
+    return arrows;
+  };
+
+  // Convert best move to SAN for display
+  const getBestMoveSAN = (): string => {
+    if (!reviewAnalysis?.bestMove) return '—';
+    try {
+      const tmp = new Chess(reviewFen);
+      const m = tmp.move({ from: reviewAnalysis.bestMove.from, to: reviewAnalysis.bestMove.to, promotion: 'q' });
+      return m?.san ?? `${reviewAnalysis.bestMove.from}-${reviewAnalysis.bestMove.to}`;
+    } catch {
+      return `${reviewAnalysis.bestMove.from}-${reviewAnalysis.bestMove.to}`;
+    }
+  };
+
+  const reviewMovePairs = () => {
+    const pairs: { num: number; white: { san: string; idx: number } | null; black: { san: string; idx: number } | null }[] = [];
+    for (let i = 0; i < gameMoves.length; i += 2) {
+      pairs.push({
+        num: Math.floor(i / 2) + 1,
+        white: { san: gameMoves[i].san, idx: i + 1 },   // position index after white's move
+        black: gameMoves[i + 1] ? { san: gameMoves[i + 1].san, idx: i + 2 } : null,
+      });
     }
     return pairs;
   };
 
-  const totalGames = gameStats.wins + gameStats.losses + gameStats.draws;
-  const winRate = totalGames > 0 ? Math.round((gameStats.wins / totalGames) * 100) : 0;
-  const levelColor = SKILL_COLORS[effectiveLevel];
-
   // ── Setup screen ──────────────────────────────────────────────────────────
   if (gameStatus === 'setup') {
+    const totalGames = gameStats.wins + gameStats.losses + gameStats.draws;
+    const winRate = totalGames > 0 ? Math.round((gameStats.wins / totalGames) * 100) : 0;
+
     return (
       <div className="fullgame-setup">
         <h2 className="section-title">Full Game Trainer</h2>
         <p className="panel-desc" style={{ marginBottom: '1.5rem' }}>
-          Play a full game against an AI that adapts to your skill level. Win to face tougher opponents; lose and the AI scales back.
+          Play a full game against an AI that adapts to your skill level. After the game, review every move with engine analysis.
         </p>
 
         <div className="setup-grid">
           <div className="panel-card">
             <h3 className="panel-title">Difficulty Mode</h3>
             <div className="mode-toggle">
-              <button
-                className={`btn ${adaptiveMode ? 'btn-primary' : 'btn-secondary'}`}
-                onClick={() => setAdaptiveMode(true)}
-              >
-                Adaptive
-              </button>
-              <button
-                className={`btn ${!adaptiveMode ? 'btn-primary' : 'btn-secondary'}`}
-                onClick={() => setAdaptiveMode(false)}
-              >
-                Manual
-              </button>
+              <button className={`btn ${adaptiveMode ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setAdaptiveMode(true)}>Adaptive</button>
+              <button className={`btn ${!adaptiveMode ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setAdaptiveMode(false)}>Manual</button>
             </div>
-
             {adaptiveMode ? (
               <div className="skill-display" style={{ borderColor: levelColor }}>
                 <div className="skill-pips">
-                  {[1,2,3,4,5].map(n => (
-                    <span key={n} className="skill-pip" style={{ background: n <= effectiveLevel ? levelColor : undefined }} />
-                  ))}
+                  {[1,2,3,4,5].map(n => <span key={n} className="skill-pip" style={{ background: n <= effectiveLevel ? levelColor : undefined }} />)}
                 </div>
                 <div>
-                  <div className="skill-level-num" style={{ color: levelColor }}>
-                    Level {effectiveLevel} &middot; {SKILL_LABELS[effectiveLevel]}
-                  </div>
+                  <div className="skill-level-num" style={{ color: levelColor }}>Level {effectiveLevel} &middot; {SKILL_LABELS[effectiveLevel]}</div>
                   <div className="skill-sub">Auto-adjusts after each game</div>
                 </div>
               </div>
@@ -260,14 +335,8 @@ export default function FullGameTrainer() {
                 <label className="skill-sub" style={{ marginBottom: '0.4rem', display: 'block' }}>
                   AI Level: <strong style={{ color: SKILL_COLORS[manualLevel] }}>{SKILL_LABELS[manualLevel]}</strong>
                 </label>
-                <input
-                  type="range" min={1} max={5} value={manualLevel}
-                  onChange={e => setManualLevel(Number(e.target.value))}
-                  className="skill-slider"
-                />
-                <div className="skill-slider-labels">
-                  <span>Beginner</span><span>Expert</span>
-                </div>
+                <input type="range" min={1} max={5} value={manualLevel} onChange={e => setManualLevel(Number(e.target.value))} className="skill-slider" />
+                <div className="skill-slider-labels"><span>Beginner</span><span>Expert</span></div>
               </div>
             )}
           </div>
@@ -275,45 +344,198 @@ export default function FullGameTrainer() {
           <div className="panel-card">
             <h3 className="panel-title">Your Record</h3>
             <div className="record-row">
-              <div className="record-stat win">
-                <span className="record-num">{gameStats.wins}</span>
-                <span>Wins</span>
-              </div>
-              <div className="record-stat draw">
-                <span className="record-num">{gameStats.draws}</span>
-                <span>Draws</span>
-              </div>
-              <div className="record-stat loss">
-                <span className="record-num">{gameStats.losses}</span>
-                <span>Losses</span>
-              </div>
+              <div className="record-stat win"><span className="record-num">{gameStats.wins}</span><span>Wins</span></div>
+              <div className="record-stat draw"><span className="record-num">{gameStats.draws}</span><span>Draws</span></div>
+              <div className="record-stat loss"><span className="record-num">{gameStats.losses}</span><span>Losses</span></div>
             </div>
-            {totalGames > 0 && (
-              <p className="skill-sub" style={{ marginTop: '0.5rem' }}>
-                Win rate: {winRate}% over {totalGames} games
-              </p>
-            )}
+            {totalGames > 0 && <p className="skill-sub" style={{ marginTop: '0.5rem' }}>Win rate: {winRate}% over {totalGames} games</p>}
           </div>
         </div>
 
         <div className="panel-card" style={{ marginTop: '1rem' }}>
           <h3 className="panel-title">Choose Your Color</h3>
           <div className="color-choice">
-            <button className="color-btn white-btn" onClick={() => startGame('w')}>
-              <span className="color-piece">&#9812;</span>
-              <span>White</span>
-              <span className="color-sub">You move first</span>
-            </button>
-            <button className="color-btn random-btn" onClick={() => startGame('random')}>
-              <span className="color-piece">&#127922;</span>
-              <span>Random</span>
-              <span className="color-sub">Surprise me</span>
-            </button>
-            <button className="color-btn black-btn" onClick={() => startGame('b')}>
-              <span className="color-piece">&#9818;</span>
-              <span>Black</span>
-              <span className="color-sub">AI moves first</span>
-            </button>
+            <button className="color-btn white-btn" onClick={() => startGame('w')}><span className="color-piece">&#9812;</span><span>White</span><span className="color-sub">You move first</span></button>
+            <button className="color-btn random-btn" onClick={() => startGame('random')}><span className="color-piece">&#127922;</span><span>Random</span><span className="color-sub">Surprise me</span></button>
+            <button className="color-btn black-btn" onClick={() => startGame('b')}><span className="color-piece">&#9818;</span><span>Black</span><span className="color-sub">AI moves first</span></button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ── Review screen ─────────────────────────────────────────────────────────
+  if (gameStatus === 'review') {
+    const quality = reviewAnalysis?.quality;
+    const qLabel = quality ? QUALITY_LABEL[quality] : '';
+    const qColor = quality ? QUALITY_COLOR[quality] : '#94a3b8';
+    const bestMoveSAN = getBestMoveSAN();
+    const evalScore = reviewAnalysis ? (reviewAnalysis.bestScore / 100).toFixed(1) : null;
+    const isLastPos = reviewIndex === gamePositions.length - 1;
+
+    return (
+      <div className="trainer-layout">
+        {/* Left: clickable move list */}
+        <div className="trainer-sidebar">
+          <h3 className="sidebar-title">Game Review</h3>
+          {isAnalyzing && (
+            <div className="analysis-progress">
+              <div className="analysis-progress-bar" style={{ width: `${(analyzeProgress / gameMoves.length) * 100}%` }} />
+              <span className="skill-sub">Analyzing {analyzeProgress}/{gameMoves.length}...</span>
+            </div>
+          )}
+          <div className="fullgame-moves" ref={reviewListRef}>
+            <button className={`review-move-item ${reviewIndex === 0 ? 'active' : ''}`} onClick={() => setReviewIndex(0)}>Start</button>
+            {reviewMovePairs().map((pair) => (
+              <div key={pair.num} className="move-pair">
+                <span className="move-num">{pair.num}.</span>
+                {pair.white && (
+                  <button
+                    className={`review-move-item ${reviewIndex === pair.white.idx ? 'active' : ''}`}
+                    onClick={() => setReviewIndex(pair.white!.idx)}
+                  >
+                    {pair.white.san}
+                    {analysisResults[pair.white.idx - 1] && QUALITY_LABEL[analysisResults[pair.white.idx - 1].quality] && (
+                      <span style={{ color: QUALITY_COLOR[analysisResults[pair.white.idx - 1].quality], fontSize: '0.65rem', marginLeft: '2px' }}>
+                        {QUALITY_LABEL[analysisResults[pair.white.idx - 1].quality]}
+                      </span>
+                    )}
+                  </button>
+                )}
+                {pair.black && (
+                  <button
+                    className={`review-move-item ${reviewIndex === pair.black.idx ? 'active' : ''}`}
+                    onClick={() => setReviewIndex(pair.black!.idx)}
+                  >
+                    {pair.black.san}
+                    {analysisResults[pair.black.idx - 1] && QUALITY_LABEL[analysisResults[pair.black.idx - 1].quality] && (
+                      <span style={{ color: QUALITY_COLOR[analysisResults[pair.black.idx - 1].quality], fontSize: '0.65rem', marginLeft: '2px' }}>
+                        {QUALITY_LABEL[analysisResults[pair.black.idx - 1].quality]}
+                      </span>
+                    )}
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Center: board */}
+        <div className="board-area">
+          <Chessboard
+            position={reviewFen}
+            arePiecesDraggable={false}
+            customSquareStyles={getReviewSquareStyles()}
+            customArrows={getReviewArrows()}
+            boardOrientation={boardFlipped ? 'black' : 'white'}
+            boardWidth={480}
+          />
+          <div className="review-nav-bar">
+            <button className="btn btn-nav" onClick={() => setReviewIndex(0)} disabled={reviewIndex === 0}>⏮</button>
+            <button className="btn btn-nav" onClick={() => setReviewIndex(i => Math.max(0, i - 1))} disabled={reviewIndex === 0}>◀</button>
+            <span className="review-pos-label">
+              {reviewIndex === 0 ? 'Start' : `Move ${reviewIndex}`}
+              {' '}/{' '}{gameMoves.length}
+            </span>
+            <button className="btn btn-nav" onClick={() => setReviewIndex(i => Math.min(gamePositions.length - 1, i + 1))} disabled={isLastPos}>▶</button>
+            <button className="btn btn-nav" onClick={() => setReviewIndex(gamePositions.length - 1)} disabled={isLastPos}>⏭</button>
+          </div>
+        </div>
+
+        {/* Right: analysis panel */}
+        <div className="trainer-panel">
+          <div className="panel-card">
+            <h3 className="panel-title">Analysis</h3>
+            {isAnalyzing && <p className="skill-sub">Engine is analyzing the game...</p>}
+
+            {!isAnalyzing && reviewIndex === 0 && (
+              <p className="panel-desc">Navigate through the moves to see analysis for each position.</p>
+            )}
+
+            {!isAnalyzing && reviewPlayedMove && reviewAnalysis && (
+              <>
+                <div className="analysis-row">
+                  <span className="analysis-label">Move played</span>
+                  <span className="analysis-value">
+                    <strong>{reviewPlayedMove.san}</strong>
+                    {qLabel && (
+                      <span className="quality-badge" style={{ color: qColor, borderColor: qColor }}>
+                        {qLabel}
+                      </span>
+                    )}
+                  </span>
+                </div>
+
+                <div className="analysis-row" style={{ marginTop: '0.4rem' }}>
+                  <span className="analysis-label">Quality</span>
+                  <span className="analysis-quality" style={{ color: qColor }}>
+                    {quality ? quality.charAt(0).toUpperCase() + quality.slice(1) : '—'}
+                  </span>
+                </div>
+
+                {!reviewAnalysis.isBestMove && (
+                  <div className="analysis-best-move">
+                    <span className="analysis-label">Better move</span>
+                    <span className="analysis-value" style={{ color: '#22c55e', fontWeight: 700 }}>
+                      {bestMoveSAN}
+                    </span>
+                    <p className="skill-sub" style={{ marginTop: '0.3rem' }}>
+                      The green arrow shows where the engine would play instead.
+                    </p>
+                  </div>
+                )}
+
+                {reviewAnalysis.isBestMove && (
+                  <div className="analysis-best-move" style={{ background: 'rgba(34,197,94,0.08)', borderColor: '#22c55e' }}>
+                    <span style={{ color: '#22c55e', fontWeight: 700 }}>Best move played!</span>
+                  </div>
+                )}
+
+                {evalScore !== null && (
+                  <div className="eval-bar-container">
+                    <div className="eval-label">
+                      Eval: <strong style={{ color: Number(evalScore) > 0 ? '#e2e8f0' : '#94a3b8' }}>
+                        {Number(evalScore) > 0 ? '+' : ''}{evalScore}
+                      </strong>
+                      <span className="skill-sub" style={{ marginLeft: '0.4rem' }}>
+                        ({Number(evalScore) > 0 ? 'White' : Number(evalScore) < 0 ? 'Black' : 'Equal'} is better)
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+
+            {!isAnalyzing && isLastPos && (
+              <div className="feedback-card completed" style={{ marginTop: '0.5rem' }}>
+                End of game &mdash; {resultMessage}
+              </div>
+            )}
+          </div>
+
+          {/* Legend */}
+          {!isAnalyzing && analysisResults.length > 0 && (
+            <div className="panel-card">
+              <h4 style={{ marginBottom: '0.5rem' }}>Legend</h4>
+              {(['best', 'excellent', 'good', 'inaccuracy', 'mistake', 'blunder'] as const).map(q => (
+                QUALITY_LABEL[q] ? (
+                  <div key={q} className="legend-row">
+                    <span className="quality-badge" style={{ color: QUALITY_COLOR[q], borderColor: QUALITY_COLOR[q] }}>{QUALITY_LABEL[q]}</span>
+                    <span className="skill-sub">{q.charAt(0).toUpperCase() + q.slice(1)}</span>
+                  </div>
+                ) : (
+                  <div key={q} className="legend-row">
+                    <span className="quality-badge" style={{ color: '#94a3b8', borderColor: '#94a3b8', opacity: 0.5 }}>—</span>
+                    <span className="skill-sub">Good</span>
+                  </div>
+                )
+              ))}
+            </div>
+          )}
+
+          <div className="panel-actions" style={{ flexDirection: 'column', gap: '0.5rem' }}>
+            <button className="btn btn-primary" style={{ width: '100%' }} onClick={() => startGame(playerColor)}>Rematch</button>
+            <button className="btn btn-secondary" style={{ width: '100%' }} onClick={() => setGameStatus('setup')}>Change Settings</button>
           </div>
         </div>
       </div>
@@ -323,50 +545,44 @@ export default function FullGameTrainer() {
   // ── Playing / Ended screen ────────────────────────────────────────────────
   return (
     <div className="trainer-layout">
-      {/* Left: move history */}
       <div className="trainer-sidebar">
         <h3 className="sidebar-title">Move List</h3>
         <div className="fullgame-moves" ref={moveListRef}>
-          {movePairs().map((pair) => (
-            <div key={pair.num} className="move-pair">
-              <span className="move-num">{pair.num}.</span>
-              <span className="move-san done">{pair.white}</span>
-              <span className="move-san done">{pair.black}</span>
-            </div>
-          ))}
-          {moveHistory.length === 0 && (
-            <p className="sidebar-hint">No moves yet.</p>
-          )}
+          {gameMoves.length === 0 && <p className="sidebar-hint">No moves yet.</p>}
+          {(() => {
+            const pairs: { num: number; w?: string; b?: string }[] = [];
+            for (let i = 0; i < gameMoves.length; i += 2) {
+              pairs.push({ num: i / 2 + 1, w: gameMoves[i]?.san, b: gameMoves[i + 1]?.san });
+            }
+            return pairs.map(p => (
+              <div key={p.num} className="move-pair">
+                <span className="move-num">{p.num}.</span>
+                <span className="move-san done">{p.w}</span>
+                <span className="move-san done">{p.b ?? ''}</span>
+              </div>
+            ));
+          })()}
         </div>
-        {game.isCheck() && gameStatus === 'playing' && (
-          <div className="check-alert">Check!</div>
-        )}
+        {game.isCheck() && gameStatus === 'playing' && <div className="check-alert">Check!</div>}
       </div>
 
-      {/* Center: board */}
       <div className="board-area">
         <Chessboard
           position={game.fen()}
           onPieceDrop={onPieceDrop}
           onSquareClick={handleSquareClick}
-          customSquareStyles={getCustomSquareStyles()}
+          customSquareStyles={getPlayingSquareStyles()}
           boardOrientation={boardFlipped ? 'black' : 'white'}
           arePiecesDraggable={gameStatus === 'playing' && !isAIThinking && game.turn() === playerColor}
           boardWidth={480}
         />
-        {isAIThinking && (
-          <div className="thinking-indicator">AI is thinking...</div>
-        )}
+        {isAIThinking && <div className="thinking-indicator">AI is thinking...</div>}
         {gameStatus === 'playing' && !isAIThinking && (
-          <div className="turn-banner">
-            {game.turn() === playerColor ? 'Your turn' : "AI's turn"}
-          </div>
+          <div className="turn-banner">{game.turn() === playerColor ? 'Your turn' : "AI's turn"}</div>
         )}
       </div>
 
-      {/* Right: controls + result */}
       <div className="trainer-panel">
-        {/* Skill level */}
         <div className="panel-card">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <h4>AI Level</h4>
@@ -374,35 +590,23 @@ export default function FullGameTrainer() {
           </div>
           <div className="skill-display" style={{ borderColor: levelColor, marginTop: '0.5rem' }}>
             <div className="skill-pips">
-              {[1,2,3,4,5].map(n => (
-                <span key={n} className="skill-pip" style={{ background: n <= effectiveLevel ? levelColor : undefined }} />
-              ))}
+              {[1,2,3,4,5].map(n => <span key={n} className="skill-pip" style={{ background: n <= effectiveLevel ? levelColor : undefined }} />)}
             </div>
-            <div>
-              <div className="skill-level-num" style={{ color: levelColor }}>
-                {SKILL_LABELS[effectiveLevel]}
-              </div>
-            </div>
+            <div><div className="skill-level-num" style={{ color: levelColor }}>{SKILL_LABELS[effectiveLevel]}</div></div>
           </div>
         </div>
 
-        {/* Game result */}
         {gameStatus === 'ended' && result && (
           <div className={`feedback-card ${result === 'win' ? 'completed' : result === 'loss' ? 'wrong' : 'stalemate'}`}>
             <div>
               <div style={{ fontSize: '1.1rem', fontWeight: 700 }}>
                 {result === 'win' ? '🏆' : result === 'loss' ? '💀' : '🤝'} {resultMessage}
               </div>
-              {levelChangeMsg && (
-                <div style={{ fontSize: '0.78rem', marginTop: '0.3rem', opacity: 0.85 }}>
-                  {levelChangeMsg}
-                </div>
-              )}
+              {levelChangeMsg && <div style={{ fontSize: '0.78rem', marginTop: '0.3rem', opacity: 0.85 }}>{levelChangeMsg}</div>}
             </div>
           </div>
         )}
 
-        {/* Stats during game */}
         <div className="panel-card">
           <h4>Session Record</h4>
           <div className="mini-stats">
@@ -412,26 +616,18 @@ export default function FullGameTrainer() {
           </div>
         </div>
 
-        {/* Controls */}
         <div className="panel-actions" style={{ flexDirection: 'column', gap: '0.5rem' }}>
           {gameStatus === 'playing' && (
             <>
-              <button className="btn btn-secondary" style={{ width: '100%' }} onClick={() => setBoardFlipped(f => !f)}>
-                Flip Board
-              </button>
-              <button className="btn btn-danger" style={{ width: '100%' }} onClick={() => endGame('loss')}>
-                Resign
-              </button>
+              <button className="btn btn-secondary" style={{ width: '100%' }} onClick={() => setBoardFlipped(f => !f)}>Flip Board</button>
+              <button className="btn btn-danger" style={{ width: '100%' }} onClick={() => endGame('loss')}>Resign</button>
             </>
           )}
           {gameStatus === 'ended' && (
             <>
-              <button className="btn btn-primary" style={{ width: '100%' }} onClick={() => startGame(playerColor)}>
-                Rematch
-              </button>
-              <button className="btn btn-secondary" style={{ width: '100%' }} onClick={() => setGameStatus('setup')}>
-                Change Settings
-              </button>
+              <button className="btn btn-primary" style={{ width: '100%' }} onClick={startReview}>Review Game</button>
+              <button className="btn btn-secondary" style={{ width: '100%' }} onClick={() => startGame(playerColor)}>Rematch</button>
+              <button className="btn btn-secondary" style={{ width: '100%' }} onClick={() => setGameStatus('setup')}>Change Settings</button>
             </>
           )}
         </div>

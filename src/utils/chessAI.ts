@@ -146,7 +146,6 @@ export function getAIMove(chess: Chess, skillLevel: number): AIMove | null {
   }
 
   const depth = skillLevel <= 2 ? 1 : skillLevel <= 3 ? 2 : 3;
-  // topK: pick randomly from top-K moves (adds imperfection at lower levels)
   const topK = skillLevel <= 2 ? 5 : skillLevel <= 3 ? 3 : 1;
 
   const scored = moves.map((m) => {
@@ -161,6 +160,84 @@ export function getAIMove(chess: Chess, skillLevel: number): AIMove | null {
   const chosen = pool[Math.floor(Math.random() * pool.length)];
   return { from: chosen.m.from, to: chosen.m.to, promotion: chosen.m.promotion ?? 'q' };
 }
+
+// ── Analysis ─────────────────────────────────────────────────────────────────
+
+export type MoveQuality = 'best' | 'excellent' | 'good' | 'inaccuracy' | 'mistake' | 'blunder';
+
+export interface PositionAnalysis {
+  bestMove: AIMove | null;
+  bestScore: number;
+  playedScore: number | null;
+  quality: MoveQuality;
+  isBestMove: boolean;
+}
+
+// Analyze a position: find best move and rate the played move against it.
+// playedMove is the move actually made from this position (null if last position).
+export function analyzePosition(
+  chess: Chess,
+  playedMove: { from: string; to: string } | null,
+  depth = 2
+): PositionAnalysis {
+  const empty: PositionAnalysis = { bestMove: null, bestScore: 0, playedScore: null, quality: 'best', isBestMove: true };
+  if (chess.isGameOver()) return empty;
+
+  const isWhiteTurn = chess.turn() === 'w';
+  const moves = orderedMoves(chess);
+  if (moves.length === 0) return empty;
+
+  // Score every legal move
+  const scored = moves.map((m) => {
+    chess.move(m);
+    const score = minimax(chess, depth - 1, -Infinity, Infinity, !isWhiteTurn);
+    chess.undo();
+    return { m, score };
+  });
+
+  // Sort so the best move comes first
+  scored.sort((a, b) => isWhiteTurn ? b.score - a.score : a.score - b.score);
+  const best = scored[0];
+  const bestMove: AIMove = { from: best.m.from, to: best.m.to, promotion: best.m.promotion ?? 'q' };
+
+  if (!playedMove) {
+    return { bestMove, bestScore: best.score, playedScore: null, quality: 'best', isBestMove: false };
+  }
+
+  // Find score of the played move in our already-scored list
+  const playedEntry = scored.find(
+    (s) => s.m.from === playedMove.from && s.m.to === playedMove.to
+  );
+
+  if (!playedEntry) {
+    return { bestMove, bestScore: best.score, playedScore: null, quality: 'good', isBestMove: false };
+  }
+
+  const isBestMove = playedEntry.m.from === best.m.from && playedEntry.m.to === best.m.to;
+  const playedScore = playedEntry.score;
+
+  let quality: MoveQuality = 'best';
+  if (!isBestMove) {
+    // Centipawn loss: how much worse the played move is from the current player's perspective
+    const cpLoss = isWhiteTurn ? best.score - playedScore : playedScore - best.score;
+    if (cpLoss < 30)       quality = 'excellent';
+    else if (cpLoss < 80)  quality = 'good';
+    else if (cpLoss < 200) quality = 'inaccuracy';
+    else if (cpLoss < 400) quality = 'mistake';
+    else                   quality = 'blunder';
+  }
+
+  return { bestMove, bestScore: best.score, playedScore, quality, isBestMove };
+}
+
+export const QUALITY_LABEL: Record<MoveQuality, string> = {
+  best: '!!', excellent: '!', good: '', inaccuracy: '?!', mistake: '?', blunder: '??',
+};
+
+export const QUALITY_COLOR: Record<MoveQuality, string> = {
+  best: '#f59e0b', excellent: '#22c55e', good: '#94a3b8',
+  inaccuracy: '#eab308', mistake: '#f97316', blunder: '#ef4444',
+};
 
 export const SKILL_LABELS: Record<number, string> = {
   1: 'Beginner', 2: 'Easy', 3: 'Intermediate', 4: 'Hard', 5: 'Expert',
