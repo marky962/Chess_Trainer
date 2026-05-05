@@ -1,0 +1,198 @@
+import React, { useState, useCallback, useEffect } from 'react';
+import { Chessboard } from 'react-chessboard';
+import { Chess } from 'chess.js';
+import { EndgameExercise } from '../types';
+import { endgames } from '../data/endgames';
+
+interface Props {
+  completedEndgames: string[];
+  onComplete: (endgameId: string) => void;
+}
+
+type Feedback = 'idle' | 'correct' | 'wrong' | 'completed' | 'stalemate';
+
+export default function EndgameTrainer({ completedEndgames, onComplete }: Props) {
+  const [selectedIndex, setSelectedIndex] = useState(0);
+  const [game, setGame] = useState<Chess>(() => new Chess(endgames[0].fen));
+  const [feedback, setFeedback] = useState<Feedback>('idle');
+  const [optionSquares, setOptionSquares] = useState<Record<string, object>>({});
+  const [selectedSquare, setSelectedSquare] = useState<string | null>(null);
+  const [lastMove, setLastMove] = useState<{ from: string; to: string } | null>(null);
+  const [moveHistory, setMoveHistory] = useState<string[]>([]);
+
+  const currentEndgame: EndgameExercise = endgames[selectedIndex];
+
+  const resetExercise = useCallback((exercise: EndgameExercise) => {
+    setGame(new Chess(exercise.fen));
+    setFeedback('idle');
+    setOptionSquares({});
+    setSelectedSquare(null);
+    setLastMove(null);
+    setMoveHistory([]);
+  }, []);
+
+  useEffect(() => {
+    resetExercise(currentEndgame);
+  }, [selectedIndex, currentEndgame, resetExercise]);
+
+  const getHighlightSquares = (square: string, chess: Chess): Record<string, object> => {
+    const moves = chess.moves({ square: square as never, verbose: true });
+    const highlights: Record<string, object> = {};
+    moves.forEach((m) => {
+      highlights[m.to] = {
+        background: chess.get(m.to as never)
+          ? 'radial-gradient(circle, rgba(220,50,50,0.6) 60%, transparent 60%)'
+          : 'radial-gradient(circle, rgba(100,200,100,0.5) 35%, transparent 35%)',
+        borderRadius: '50%',
+      };
+    });
+    if (moves.length > 0) highlights[square] = { background: 'rgba(255,255,100,0.5)' };
+    return highlights;
+  };
+
+  const handleSquareClick = (square: string) => {
+    if (feedback === 'completed' || feedback === 'stalemate') return;
+
+    if (selectedSquare === square) {
+      setSelectedSquare(null);
+      setOptionSquares({});
+      return;
+    }
+
+    if (selectedSquare) {
+      tryMove(selectedSquare, square);
+      return;
+    }
+
+    const piece = game.get(square as never);
+    if (piece && piece.color === game.turn()) {
+      setSelectedSquare(square);
+      setOptionSquares(getHighlightSquares(square, game));
+    }
+  };
+
+  const tryMove = (from: string, to: string) => {
+    const newGame = new Chess(game.fen());
+    const move = newGame.move({ from, to, promotion: 'q' });
+
+    if (!move) {
+      setSelectedSquare(null);
+      setOptionSquares({});
+      return;
+    }
+
+    setGame(newGame);
+    setLastMove({ from, to });
+    setSelectedSquare(null);
+    setOptionSquares({});
+    setMoveHistory((prev) => [...prev, move.san]);
+
+    if (newGame.isCheckmate()) {
+      setFeedback('completed');
+      onComplete(currentEndgame.id);
+    } else if (newGame.isStalemate() || newGame.isDraw()) {
+      setFeedback('stalemate');
+    } else if (newGame.isCheck()) {
+      setFeedback('correct');
+      setTimeout(() => setFeedback('idle'), 800);
+    } else {
+      setFeedback('idle');
+    }
+  };
+
+  const onPieceDrop = (from: string, to: string) => {
+    if (feedback === 'completed' || feedback === 'stalemate') return false;
+    tryMove(from, to);
+    return true;
+  };
+
+  const getCustomSquareStyles = () => {
+    const styles: Record<string, object> = { ...optionSquares };
+    if (lastMove) {
+      styles[lastMove.from] = { background: 'rgba(255,255,0,0.3)' };
+      styles[lastMove.to] = { background: 'rgba(255,255,0,0.3)' };
+    }
+    return styles;
+  };
+
+  const difficultyColor = { beginner: '#22c55e', intermediate: '#f59e0b', advanced: '#ef4444' };
+
+  return (
+    <div className="trainer-layout">
+      <div className="trainer-sidebar">
+        <h3 className="sidebar-title">Endgame Exercises</h3>
+        <ul className="puzzle-list">
+          {endgames.map((e, i) => (
+            <li key={e.id}>
+              <button
+                className={`puzzle-item ${selectedIndex === i ? 'active' : ''} ${completedEndgames.includes(e.id) ? 'completed' : ''}`}
+                onClick={() => setSelectedIndex(i)}
+              >
+                <span className="puzzle-info">
+                  <span className="puzzle-theme">{e.name}</span>
+                  <span className="puzzle-diff" style={{ color: difficultyColor[e.difficulty] }}>
+                    {e.difficulty}
+                  </span>
+                </span>
+                {completedEndgames.includes(e.id) && <span className="check">✓</span>}
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
+
+      <div className="board-area">
+        <Chessboard
+          position={game.fen()}
+          onPieceDrop={onPieceDrop}
+          onSquareClick={handleSquareClick}
+          customSquareStyles={getCustomSquareStyles()}
+          boardOrientation={currentEndgame.playerToMove === 'w' ? 'white' : 'black'}
+          boardWidth={480}
+        />
+      </div>
+
+      <div className="trainer-panel">
+        <div className="panel-card">
+          <h3 className="panel-title">{currentEndgame.name}</h3>
+          <span className="tag" style={{ background: difficultyColor[currentEndgame.difficulty] }}>
+            {currentEndgame.difficulty}
+          </span>
+          <div className="goal-box">
+            <strong>Goal:</strong> {currentEndgame.goal}
+          </div>
+          <p className="panel-desc">{currentEndgame.explanation}</p>
+        </div>
+
+        {feedback !== 'idle' && (
+          <div className={`feedback-card ${feedback}`}>
+            {feedback === 'correct' && <><span className="feedback-icon">✓</span> Check! Keep going.</>}
+            {feedback === 'wrong' && <><span className="feedback-icon">✗</span> That move doesn't work.</>}
+            {feedback === 'completed' && <><span className="feedback-icon">🏆</span> Checkmate! Excellent!</>}
+            {feedback === 'stalemate' && <><span className="feedback-icon">⚠️</span> Stalemate — that's a draw. Try again!</>}
+          </div>
+        )}
+
+        {moveHistory.length > 0 && (
+          <div className="panel-card">
+            <h4>Moves Played</h4>
+            <div className="move-list">
+              {moveHistory.map((san, i) => (
+                <span key={i}>
+                  {i % 2 === 0 && <span className="move-num">{Math.floor(i / 2) + 1}.</span>}
+                  <span className="move-san done">{san} </span>
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="panel-actions">
+          <button className="btn btn-secondary" onClick={() => resetExercise(currentEndgame)}>
+            Reset
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

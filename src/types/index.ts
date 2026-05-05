@@ -1,0 +1,52 @@
+export type TrainingMode = 'dashboard' | 'tactics' | 'openings' | 'endgames' | 'review';
+
+export type Difficulty = 'beginner' | 'intermediate' | 'advanced';
+
+export type PuzzleTheme =
+  | 'fork'
+  | 'pin'
+  | 'skewer'
+  | 'mate-in-one'
+  | 'mate-in-two'
+  | 'discovered-attack'
+  | 'double-check'
+  | 'back-rank-mate';
+
+export interface Puzzle {
+  id: string;
+  fen: string;
+  moves: string[]; // correct move sequence in UCI format e.g. ["e2e4", "e7e5"]
+  theme: PuzzleTheme;
+  difficulty: Difficulty;
+  description: string;
+  playerToMove: 'w' | 'b';
+}
+
+export interface Opening {
+  id: string;
+  name: string;
+  moves: string[]; // SAN move list e.g. ["e4", "e5", "Nf3"]
+  description: string;
+  explanation: string;
+}
+
+export interface EndgameExercise {
+  id: string;
+  name: string;
+  fen: string;
+  goal: string;
+  explanation: string;
+  difficulty: Difficulty;
+  playerToMove: 'w' | 'b';
+}
+
+export interface UserProgress {
+  puzzlesAttempted: number;
+  puzzlesCorrect: number;
+  currentStreak: number;
+  bestStreak: number;
+  completedPuzzles: string[];
+  completedOpenings: string[];
+  completedEndgames: string[];
+  lastUpdated: string;
+}
