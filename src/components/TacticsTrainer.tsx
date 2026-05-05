@@ -30,6 +30,7 @@ export default function TacticsTrainer({ progress, onAttempt }: Props) {
   const [optionSquares, setOptionSquares] = useState<Record<string, object>>({});
   const [lastMove, setLastMove] = useState<{ from: string; to: string } | null>(null);
   const [selectedSquare, setSelectedSquare] = useState<string | null>(null);
+  const [hintShown, setHintShown] = useState(false);
 
   const currentPuzzle: Puzzle = puzzles[selectedIndex];
 
@@ -40,6 +41,7 @@ export default function TacticsTrainer({ progress, onAttempt }: Props) {
     setOptionSquares({});
     setLastMove(null);
     setSelectedSquare(null);
+    setHintShown(false);
   }, []);
 
   useEffect(() => {
@@ -64,20 +66,17 @@ export default function TacticsTrainer({ progress, onAttempt }: Props) {
   const handleSquareClick = (square: string) => {
     if (feedback === 'completed') return;
 
-    // If same square clicked, deselect
     if (selectedSquare === square) {
       setSelectedSquare(null);
       setOptionSquares({});
       return;
     }
 
-    // If a square is already selected, try to move there
     if (selectedSquare) {
       tryMove(selectedSquare, square);
       return;
     }
 
-    // Select the square if it has a piece of the right color
     const piece = game.get(square as never);
     if (piece && piece.color === game.turn()) {
       setSelectedSquare(square);
@@ -89,7 +88,6 @@ export default function TacticsTrainer({ progress, onAttempt }: Props) {
     const expectedUci = currentPuzzle.moves[moveIndex];
     const expectedFrom = expectedUci.slice(0, 2);
     const expectedTo = expectedUci.slice(2, 4);
-
     const isCorrect = from === expectedFrom && to === expectedTo;
 
     if (!isCorrect) {
@@ -101,7 +99,6 @@ export default function TacticsTrainer({ progress, onAttempt }: Props) {
       return;
     }
 
-    // Make the player's move
     const newGame = new Chess(game.fen());
     const promotionPiece = expectedUci.length === 5 ? (expectedUci[4] as 'q' | 'r' | 'b' | 'n') : 'q';
     newGame.move({ from, to, promotion: promotionPiece });
@@ -109,18 +106,17 @@ export default function TacticsTrainer({ progress, onAttempt }: Props) {
     setLastMove({ from, to });
     setSelectedSquare(null);
     setOptionSquares({});
+    setHintShown(false);
 
     const nextMoveIndex = moveIndex + 1;
 
     if (nextMoveIndex >= currentPuzzle.moves.length) {
-      // Puzzle solved
       setFeedback('completed');
       onAttempt(currentPuzzle.id, true);
     } else {
       setFeedback('correct');
       setMoveIndex(nextMoveIndex);
 
-      // After a short delay, play the opponent's response
       setTimeout(() => {
         const opponentUci = currentPuzzle.moves[nextMoveIndex];
         const opFrom = opponentUci.slice(0, 2);
@@ -143,14 +139,29 @@ export default function TacticsTrainer({ progress, onAttempt }: Props) {
     return true;
   };
 
+  // Highlight the piece that should move as a hint (from-square only)
+  const getHintSquare = (): string | null => {
+    if (!hintShown || feedback === 'completed') return null;
+    const uci = currentPuzzle.moves[moveIndex];
+    return uci ? uci.slice(0, 2) : null;
+  };
+
   const getCustomSquareStyles = () => {
     const styles: Record<string, object> = { ...optionSquares };
     if (lastMove) {
       styles[lastMove.from] = { background: 'rgba(255, 255, 0, 0.3)' };
       styles[lastMove.to] = { background: 'rgba(255, 255, 0, 0.3)' };
     }
+    const hintSq = getHintSquare();
+    if (hintSq) {
+      styles[hintSq] = { background: 'rgba(56, 189, 248, 0.6)', borderRadius: '4px' };
+    }
     return styles;
   };
+
+  const hintSquare = getHintSquare();
+  const hintPiece = hintSquare ? game.get(hintSquare as never) : null;
+  const pieceNames: Record<string, string> = { p: 'Pawn', n: 'Knight', b: 'Bishop', r: 'Rook', q: 'Queen', k: 'King' };
 
   const difficultyColor = {
     beginner: '#22c55e',
@@ -214,6 +225,30 @@ export default function TacticsTrainer({ progress, onAttempt }: Props) {
             {feedback === 'correct' && <><span className="feedback-icon">✓</span> Correct! Keep going...</>}
             {feedback === 'wrong' && <><span className="feedback-icon">✗</span> Incorrect, try again!</>}
             {feedback === 'completed' && <><span className="feedback-icon">🏆</span> Puzzle Completed!</>}
+          </div>
+        )}
+
+        {/* Hint section */}
+        {feedback !== 'completed' && (
+          <div className="panel-card">
+            <div className="hint-header">
+              <h4>Stuck?</h4>
+              <button
+                className={`btn btn-hint ${hintShown ? 'active' : ''}`}
+                onClick={() => setHintShown((v) => !v)}
+              >
+                {hintShown ? 'Hide Hint' : 'Show Hint'}
+              </button>
+            </div>
+            {hintShown && hintSquare && (
+              <div className="hint-body">
+                <span className="hint-dot" />
+                {hintPiece
+                  ? `Move the ${pieceNames[hintPiece.type]} on ${hintSquare.toUpperCase()}.`
+                  : 'Look for the best move on the board.'}
+                <p className="hint-sub">The highlighted square shows which piece to move.</p>
+              </div>
+            )}
           </div>
         )}
 

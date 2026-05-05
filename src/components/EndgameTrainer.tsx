@@ -20,9 +20,10 @@ export default function EndgameTrainer({ completedEndgames, onComplete }: Props)
   const [lastMove, setLastMove] = useState<{ from: string; to: string } | null>(null);
   const [moveHistory, setMoveHistory] = useState<string[]>([]);
   const [isComputerThinking, setIsComputerThinking] = useState(false);
+  // hintIndex tracks which progressive hint to show (-1 = none shown yet)
+  const [hintIndex, setHintIndex] = useState(-1);
 
   const currentEndgame: EndgameExercise = endgames[selectedIndex];
-  // Computer plays the opposite color from the player
   const computerColor = currentEndgame.playerToMove === 'w' ? 'b' : 'w';
 
   const resetExercise = useCallback((exercise: EndgameExercise) => {
@@ -33,6 +34,7 @@ export default function EndgameTrainer({ completedEndgames, onComplete }: Props)
     setLastMove(null);
     setMoveHistory([]);
     setIsComputerThinking(false);
+    setHintIndex(-1);
   }, []);
 
   useEffect(() => {
@@ -54,7 +56,6 @@ export default function EndgameTrainer({ completedEndgames, onComplete }: Props)
     return highlights;
   };
 
-  // Computer picks a random legal move from its available options
   const playComputerMove = useCallback((currentGame: Chess) => {
     const legalMoves = currentGame.moves({ verbose: true });
     if (legalMoves.length === 0) return;
@@ -92,7 +93,6 @@ export default function EndgameTrainer({ completedEndgames, onComplete }: Props)
     }
 
     const piece = game.get(square as never);
-    // Only allow the player to select their own pieces
     if (piece && piece.color === currentEndgame.playerToMove) {
       setSelectedSquare(square);
       setOptionSquares(getHighlightSquares(square, game));
@@ -130,14 +130,12 @@ export default function EndgameTrainer({ completedEndgames, onComplete }: Props)
       setFeedback('correct');
     }
 
-    // Trigger computer response
     setIsComputerThinking(true);
     setTimeout(() => playComputerMove(newGame), 700);
   };
 
   const onPieceDrop = (from: string, to: string) => {
     if (feedback === 'completed' || feedback === 'stalemate' || isComputerThinking) return false;
-    // Block dropping computer's pieces
     const piece = game.get(from as never);
     if (!piece || piece.color !== currentEndgame.playerToMove) return false;
     tryMove(from, to);
@@ -153,7 +151,15 @@ export default function EndgameTrainer({ completedEndgames, onComplete }: Props)
     return styles;
   };
 
+  const showNextHint = () => {
+    setHintIndex((i) => Math.min(i + 1, currentEndgame.hints.length - 1));
+  };
+
+  const hideHints = () => setHintIndex(-1);
+
   const difficultyColor = { beginner: '#22c55e', intermediate: '#f59e0b', advanced: '#ef4444' };
+  const hintsRevealed = hintIndex >= 0 ? currentEndgame.hints.slice(0, hintIndex + 1) : [];
+  const hasMoreHints = hintIndex < currentEndgame.hints.length - 1;
 
   return (
     <div className="trainer-layout">
@@ -216,6 +222,40 @@ export default function EndgameTrainer({ completedEndgames, onComplete }: Props)
             {feedback === 'wrong' && <><span className="feedback-icon">✗</span> That move doesn't work.</>}
             {feedback === 'completed' && <><span className="feedback-icon">🏆</span> Checkmate! Excellent!</>}
             {feedback === 'stalemate' && <><span className="feedback-icon">⚠️</span> Stalemate — that's a draw. Try again!</>}
+          </div>
+        )}
+
+        {/* Progressive hint section */}
+        {feedback !== 'completed' && (
+          <div className="panel-card">
+            <div className="hint-header">
+              <h4>Need a hint?</h4>
+              <div style={{ display: 'flex', gap: '0.4rem' }}>
+                {hasMoreHints && (
+                  <button className="btn btn-hint" onClick={showNextHint}>
+                    {hintIndex === -1 ? 'Show Hint' : 'Next Hint'}
+                  </button>
+                )}
+                {hintIndex >= 0 && (
+                  <button className="btn btn-secondary" style={{ padding: '0.3rem 0.6rem', fontSize: '0.75rem' }} onClick={hideHints}>
+                    Hide
+                  </button>
+                )}
+              </div>
+            </div>
+            {hintsRevealed.length > 0 && (
+              <ul className="hint-list">
+                {hintsRevealed.map((h, i) => (
+                  <li key={i} className="hint-body">
+                    <span className="hint-dot" />
+                    {h}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {!hasMoreHints && hintIndex >= 0 && (
+              <p className="hint-sub" style={{ marginTop: '0.4rem' }}>All hints shown. Keep practicing!</p>
+            )}
           </div>
         )}
 

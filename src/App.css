@@ -443,6 +443,55 @@ body {
 .review-controls { display: flex; gap: 0.4rem; margin: 0.75rem 0; }
 .move-counter { font-size: 0.75rem; color: var(--text-muted); }
 
+/* ===== HINT ===== */
+.hint-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.4rem;
+}
+
+.hint-header h4 { margin: 0; }
+
+.btn-hint {
+  background: rgba(56, 189, 248, 0.1);
+  color: #38bdf8;
+  border: 1px solid #38bdf8;
+  padding: 0.3rem 0.7rem;
+  border-radius: 6px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.btn-hint:hover, .btn-hint.active { background: rgba(56, 189, 248, 0.22); }
+
+.hint-list { list-style: none; margin-top: 0.3rem; display: flex; flex-direction: column; gap: 0.4rem; }
+
+.hint-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  font-size: 0.82rem;
+  color: #7dd3fc;
+  line-height: 1.5;
+}
+
+.hint-dot {
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #38bdf8;
+  margin-top: 0.4rem;
+}
+
+.hint-sub {
+  font-size: 0.73rem;
+  color: var(--text-muted);
+  margin-top: 0.3rem;
+}
+
 /* ===== THINKING INDICATOR ===== */
 .thinking-indicator {
   margin-top: 0.5rem;

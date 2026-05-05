@@ -14,14 +14,13 @@ type Feedback = 'idle' | 'correct' | 'wrong' | 'completed';
 export default function OpeningTrainer({ completedOpenings, onComplete }: Props) {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [game, setGame] = useState<Chess>(() => new Chess());
-  // moveIndex tracks which move in the sequence the player needs to play next.
-  // Even indices (0,2,4...) = White = player. Odd indices (1,3,5...) = Black = computer.
   const [moveIndex, setMoveIndex] = useState(0);
   const [feedback, setFeedback] = useState<Feedback>('idle');
   const [optionSquares, setOptionSquares] = useState<Record<string, object>>({});
   const [selectedSquare, setSelectedSquare] = useState<string | null>(null);
   const [lastMove, setLastMove] = useState<{ from: string; to: string } | null>(null);
   const [isComputerThinking, setIsComputerThinking] = useState(false);
+  const [hintShown, setHintShown] = useState(false);
 
   const currentOpening: Opening = openings[selectedIndex];
 
@@ -33,6 +32,7 @@ export default function OpeningTrainer({ completedOpenings, onComplete }: Props)
     setSelectedSquare(null);
     setLastMove(null);
     setIsComputerThinking(false);
+    setHintShown(false);
   }, []);
 
   useEffect(() => {
@@ -117,11 +117,11 @@ export default function OpeningTrainer({ completedOpenings, onComplete }: Props)
       return;
     }
 
-    // Player's move is correct — update board
     setGame(testGame);
     setLastMove({ from, to });
     setSelectedSquare(null);
     setOptionSquares({});
+    setHintShown(false);
 
     const nextIndex = moveIndex + 1;
 
@@ -135,7 +135,7 @@ export default function OpeningTrainer({ completedOpenings, onComplete }: Props)
     setMoveIndex(nextIndex);
     setFeedback('correct');
 
-    // Odd index = Black's move = computer plays automatically
+    // Odd index = Black's move = computer responds automatically
     if (nextIndex % 2 === 1) {
       setIsComputerThinking(true);
       setTimeout(() => playComputerResponse(testGame, nextIndex), 700);
@@ -150,14 +150,34 @@ export default function OpeningTrainer({ completedOpenings, onComplete }: Props)
     return true;
   };
 
+  // Resolve hint: find which piece needs to move for the expected SAN
+  const getHintSquare = (): string | null => {
+    if (!hintShown || feedback === 'completed' || isComputerThinking) return null;
+    const expectedSAN = currentOpening.moves[moveIndex];
+    if (!expectedSAN) return null;
+
+    // Try every legal move and find the one whose SAN matches the expected move
+    const legalMoves = game.moves({ verbose: true });
+    const match = legalMoves.find((m) => m.san === expectedSAN);
+    return match ? match.from : null;
+  };
+
   const getCustomSquareStyles = () => {
     const styles: Record<string, object> = { ...optionSquares };
     if (lastMove) {
       styles[lastMove.from] = { background: 'rgba(255,255,0,0.3)' };
       styles[lastMove.to] = { background: 'rgba(255,255,0,0.3)' };
     }
+    const hintSq = getHintSquare();
+    if (hintSq) {
+      styles[hintSq] = { background: 'rgba(56, 189, 248, 0.6)', borderRadius: '4px' };
+    }
     return styles;
   };
+
+  const hintSquare = getHintSquare();
+  const hintPiece = hintSquare ? game.get(hintSquare as never) : null;
+  const pieceNames: Record<string, string> = { p: 'Pawn', n: 'Knight', b: 'Bishop', r: 'Rook', q: 'Queen', k: 'King' };
 
   const getMoveList = () => {
     return currentOpening.moves.map((san, i) => {
@@ -241,6 +261,30 @@ export default function OpeningTrainer({ completedOpenings, onComplete }: Props)
               <><span className="feedback-icon">✗</span> Incorrect. Expected: <strong>{currentOpening.moves[moveIndex]}</strong></>
             )}
             {feedback === 'completed' && <><span className="feedback-icon">🏆</span> Opening Mastered!</>}
+          </div>
+        )}
+
+        {/* Hint section */}
+        {feedback !== 'completed' && !isComputerThinking && (
+          <div className="panel-card">
+            <div className="hint-header">
+              <h4>Stuck?</h4>
+              <button
+                className={`btn btn-hint ${hintShown ? 'active' : ''}`}
+                onClick={() => setHintShown((v) => !v)}
+              >
+                {hintShown ? 'Hide Hint' : 'Show Hint'}
+              </button>
+            </div>
+            {hintShown && (
+              <div className="hint-body">
+                <span className="hint-dot" />
+                {hintPiece && hintSquare
+                  ? `Move the ${pieceNames[hintPiece.type]} on ${hintSquare.toUpperCase()}.`
+                  : `The next move is: ${nextPlayerMove}`}
+                <p className="hint-sub">The highlighted square shows which piece to move.</p>
+              </div>
+            )}
           </div>
         )}
 

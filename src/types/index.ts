@@ -36,6 +36,7 @@ export interface EndgameExercise {
   fen: string;
   goal: string;
   explanation: string;
+  hints: string[]; // progressive strategic hints shown one at a time
   difficulty: Difficulty;
   playerToMove: 'w' | 'b';
 }
