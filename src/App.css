@@ -443,6 +443,25 @@ body {
 .review-controls { display: flex; gap: 0.4rem; margin: 0.75rem 0; }
 .move-counter { font-size: 0.75rem; color: var(--text-muted); }
 
+/* ===== THINKING INDICATOR ===== */
+.thinking-indicator {
+  margin-top: 0.5rem;
+  padding: 0.4rem 0.9rem;
+  background: rgba(99, 102, 241, 0.12);
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  color: var(--accent-hover);
+  font-size: 0.8rem;
+  font-weight: 600;
+  text-align: center;
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.5; }
+}
+
 /* ===== SCROLLBAR ===== */
 ::-webkit-scrollbar { width: 6px; }
 ::-webkit-scrollbar-track { background: transparent; }

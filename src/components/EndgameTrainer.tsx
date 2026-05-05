@@ -19,8 +19,11 @@ export default function EndgameTrainer({ completedEndgames, onComplete }: Props)
   const [selectedSquare, setSelectedSquare] = useState<string | null>(null);
   const [lastMove, setLastMove] = useState<{ from: string; to: string } | null>(null);
   const [moveHistory, setMoveHistory] = useState<string[]>([]);
+  const [isComputerThinking, setIsComputerThinking] = useState(false);
 
   const currentEndgame: EndgameExercise = endgames[selectedIndex];
+  // Computer plays the opposite color from the player
+  const computerColor = currentEndgame.playerToMove === 'w' ? 'b' : 'w';
 
   const resetExercise = useCallback((exercise: EndgameExercise) => {
     setGame(new Chess(exercise.fen));
@@ -29,6 +32,7 @@ export default function EndgameTrainer({ completedEndgames, onComplete }: Props)
     setSelectedSquare(null);
     setLastMove(null);
     setMoveHistory([]);
+    setIsComputerThinking(false);
   }, []);
 
   useEffect(() => {
@@ -50,8 +54,31 @@ export default function EndgameTrainer({ completedEndgames, onComplete }: Props)
     return highlights;
   };
 
+  // Computer picks a random legal move from its available options
+  const playComputerMove = useCallback((currentGame: Chess) => {
+    const legalMoves = currentGame.moves({ verbose: true });
+    if (legalMoves.length === 0) return;
+
+    const chosen = legalMoves[Math.floor(Math.random() * legalMoves.length)];
+    const afterComputer = new Chess(currentGame.fen());
+    const compMove = afterComputer.move(chosen);
+
+    if (!compMove) return;
+
+    setGame(afterComputer);
+    setLastMove({ from: compMove.from, to: compMove.to });
+    setMoveHistory((prev) => [...prev, compMove.san]);
+    setIsComputerThinking(false);
+
+    if (afterComputer.isStalemate() || afterComputer.isDraw()) {
+      setFeedback('stalemate');
+    } else {
+      setFeedback('idle');
+    }
+  }, []);
+
   const handleSquareClick = (square: string) => {
-    if (feedback === 'completed' || feedback === 'stalemate') return;
+    if (feedback === 'completed' || feedback === 'stalemate' || isComputerThinking) return;
 
     if (selectedSquare === square) {
       setSelectedSquare(null);
@@ -65,7 +92,8 @@ export default function EndgameTrainer({ completedEndgames, onComplete }: Props)
     }
 
     const piece = game.get(square as never);
-    if (piece && piece.color === game.turn()) {
+    // Only allow the player to select their own pieces
+    if (piece && piece.color === currentEndgame.playerToMove) {
       setSelectedSquare(square);
       setOptionSquares(getHighlightSquares(square, game));
     }
@@ -90,18 +118,28 @@ export default function EndgameTrainer({ completedEndgames, onComplete }: Props)
     if (newGame.isCheckmate()) {
       setFeedback('completed');
       onComplete(currentEndgame.id);
-    } else if (newGame.isStalemate() || newGame.isDraw()) {
-      setFeedback('stalemate');
-    } else if (newGame.isCheck()) {
-      setFeedback('correct');
-      setTimeout(() => setFeedback('idle'), 800);
-    } else {
-      setFeedback('idle');
+      return;
     }
+
+    if (newGame.isStalemate() || newGame.isDraw()) {
+      setFeedback('stalemate');
+      return;
+    }
+
+    if (newGame.isCheck()) {
+      setFeedback('correct');
+    }
+
+    // Trigger computer response
+    setIsComputerThinking(true);
+    setTimeout(() => playComputerMove(newGame), 700);
   };
 
   const onPieceDrop = (from: string, to: string) => {
-    if (feedback === 'completed' || feedback === 'stalemate') return false;
+    if (feedback === 'completed' || feedback === 'stalemate' || isComputerThinking) return false;
+    // Block dropping computer's pieces
+    const piece = game.get(from as never);
+    if (!piece || piece.color !== currentEndgame.playerToMove) return false;
     tryMove(from, to);
     return true;
   };
@@ -148,8 +186,12 @@ export default function EndgameTrainer({ completedEndgames, onComplete }: Props)
           onSquareClick={handleSquareClick}
           customSquareStyles={getCustomSquareStyles()}
           boardOrientation={currentEndgame.playerToMove === 'w' ? 'white' : 'black'}
+          arePiecesDraggable={!isComputerThinking && feedback !== 'completed' && feedback !== 'stalemate'}
           boardWidth={480}
         />
+        {isComputerThinking && (
+          <div className="thinking-indicator">Opponent is thinking...</div>
+        )}
       </div>
 
       <div className="trainer-panel">
@@ -162,11 +204,15 @@ export default function EndgameTrainer({ completedEndgames, onComplete }: Props)
             <strong>Goal:</strong> {currentEndgame.goal}
           </div>
           <p className="panel-desc">{currentEndgame.explanation}</p>
+          <p className="turn-indicator">
+            You play: {currentEndgame.playerToMove === 'w' ? '⬜ White' : '⬛ Black'} &nbsp;|&nbsp;
+            Computer: {computerColor === 'b' ? '⬛ Black' : '⬜ White'}
+          </p>
         </div>
 
         {feedback !== 'idle' && (
           <div className={`feedback-card ${feedback}`}>
-            {feedback === 'correct' && <><span className="feedback-icon">✓</span> Check! Keep going.</>}
+            {feedback === 'correct' && <><span className="feedback-icon">✓</span> Check! Keep the pressure on.</>}
             {feedback === 'wrong' && <><span className="feedback-icon">✗</span> That move doesn't work.</>}
             {feedback === 'completed' && <><span className="feedback-icon">🏆</span> Checkmate! Excellent!</>}
             {feedback === 'stalemate' && <><span className="feedback-icon">⚠️</span> Stalemate — that's a draw. Try again!</>}

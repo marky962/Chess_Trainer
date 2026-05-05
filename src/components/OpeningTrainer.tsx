@@ -14,11 +14,14 @@ type Feedback = 'idle' | 'correct' | 'wrong' | 'completed';
 export default function OpeningTrainer({ completedOpenings, onComplete }: Props) {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [game, setGame] = useState<Chess>(() => new Chess());
+  // moveIndex tracks which move in the sequence the player needs to play next.
+  // Even indices (0,2,4...) = White = player. Odd indices (1,3,5...) = Black = computer.
   const [moveIndex, setMoveIndex] = useState(0);
   const [feedback, setFeedback] = useState<Feedback>('idle');
   const [optionSquares, setOptionSquares] = useState<Record<string, object>>({});
   const [selectedSquare, setSelectedSquare] = useState<string | null>(null);
   const [lastMove, setLastMove] = useState<{ from: string; to: string } | null>(null);
+  const [isComputerThinking, setIsComputerThinking] = useState(false);
 
   const currentOpening: Opening = openings[selectedIndex];
 
@@ -29,6 +32,7 @@ export default function OpeningTrainer({ completedOpenings, onComplete }: Props)
     setOptionSquares({});
     setSelectedSquare(null);
     setLastMove(null);
+    setIsComputerThinking(false);
   }, []);
 
   useEffect(() => {
@@ -51,7 +55,7 @@ export default function OpeningTrainer({ completedOpenings, onComplete }: Props)
   };
 
   const handleSquareClick = (square: string) => {
-    if (feedback === 'completed') return;
+    if (feedback === 'completed' || isComputerThinking) return;
 
     if (selectedSquare === square) {
       setSelectedSquare(null);
@@ -71,11 +75,31 @@ export default function OpeningTrainer({ completedOpenings, onComplete }: Props)
     }
   };
 
+  const playComputerResponse = (afterPlayerGame: Chess, computerMoveIndex: number) => {
+    const computerSAN = currentOpening.moves[computerMoveIndex];
+    const afterComputer = new Chess(afterPlayerGame.fen());
+    const compMove = afterComputer.move(computerSAN);
+
+    if (!compMove) return;
+
+    setGame(afterComputer);
+    setLastMove({ from: compMove.from, to: compMove.to });
+    setIsComputerThinking(false);
+
+    const nextPlayerIndex = computerMoveIndex + 1;
+    setMoveIndex(nextPlayerIndex);
+
+    if (nextPlayerIndex >= currentOpening.moves.length) {
+      setFeedback('completed');
+      onComplete(currentOpening.id);
+    } else {
+      setFeedback('idle');
+    }
+  };
+
   const tryMove = (from: string, to: string) => {
-    // Get expected move in SAN
     const expectedSAN = currentOpening.moves[moveIndex];
 
-    // Try to make the move and check if it matches
     const testGame = new Chess(game.fen());
     const move = testGame.move({ from, to, promotion: 'q' });
 
@@ -93,7 +117,7 @@ export default function OpeningTrainer({ completedOpenings, onComplete }: Props)
       return;
     }
 
-    // Correct move
+    // Player's move is correct — update board
     setGame(testGame);
     setLastMove({ from, to });
     setSelectedSquare(null);
@@ -105,15 +129,23 @@ export default function OpeningTrainer({ completedOpenings, onComplete }: Props)
       setMoveIndex(nextIndex);
       setFeedback('completed');
       onComplete(currentOpening.id);
+      return;
+    }
+
+    setMoveIndex(nextIndex);
+    setFeedback('correct');
+
+    // Odd index = Black's move = computer plays automatically
+    if (nextIndex % 2 === 1) {
+      setIsComputerThinking(true);
+      setTimeout(() => playComputerResponse(testGame, nextIndex), 700);
     } else {
-      setMoveIndex(nextIndex);
-      setFeedback('correct');
-      setTimeout(() => setFeedback('idle'), 1000);
+      setTimeout(() => setFeedback('idle'), 900);
     }
   };
 
   const onPieceDrop = (from: string, to: string) => {
-    if (feedback === 'completed') return false;
+    if (feedback === 'completed' || isComputerThinking) return false;
     tryMove(from, to);
     return true;
   };
@@ -132,10 +164,12 @@ export default function OpeningTrainer({ completedOpenings, onComplete }: Props)
       const moveNum = Math.floor(i / 2) + 1;
       const isWhite = i % 2 === 0;
       const isDone = i < moveIndex;
-      const isCurrent = i === moveIndex;
+      const isCurrent = i === moveIndex && feedback !== 'completed';
       return { san, moveNum, isWhite, isDone, isCurrent };
     });
   };
+
+  const nextPlayerMove = currentOpening.moves[moveIndex];
 
   return (
     <div className="trainer-layout">
@@ -164,8 +198,12 @@ export default function OpeningTrainer({ completedOpenings, onComplete }: Props)
           onPieceDrop={onPieceDrop}
           onSquareClick={handleSquareClick}
           customSquareStyles={getCustomSquareStyles()}
+          arePiecesDraggable={!isComputerThinking && feedback !== 'completed'}
           boardWidth={480}
         />
+        {isComputerThinking && (
+          <div className="thinking-indicator">Opponent is thinking...</div>
+        )}
       </div>
 
       <div className="trainer-panel">
@@ -188,9 +226,11 @@ export default function OpeningTrainer({ completedOpenings, onComplete }: Props)
             ))}
           </div>
           <p className="move-prompt">
-            {feedback !== 'completed'
-              ? `Play: ${currentOpening.moves[moveIndex] || '—'}`
-              : 'Opening complete!'}
+            {feedback === 'completed'
+              ? 'Opening complete!'
+              : isComputerThinking
+              ? 'Opponent is responding...'
+              : `Your move: ${nextPlayerMove || '—'}`}
           </p>
         </div>
 
@@ -198,7 +238,7 @@ export default function OpeningTrainer({ completedOpenings, onComplete }: Props)
           <div className={`feedback-card ${feedback}`}>
             {feedback === 'correct' && <><span className="feedback-icon">✓</span> Correct move!</>}
             {feedback === 'wrong' && (
-              <><span className="feedback-icon">✗</span> That's not the right move. Expected: <strong>{currentOpening.moves[moveIndex]}</strong></>
+              <><span className="feedback-icon">✗</span> Incorrect. Expected: <strong>{currentOpening.moves[moveIndex]}</strong></>
             )}
             {feedback === 'completed' && <><span className="feedback-icon">🏆</span> Opening Mastered!</>}
           </div>
