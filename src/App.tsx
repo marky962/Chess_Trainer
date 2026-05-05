@@ -7,6 +7,7 @@ import TacticsTrainer from './components/TacticsTrainer';
 import OpeningTrainer from './components/OpeningTrainer';
 import EndgameTrainer from './components/EndgameTrainer';
 import GameReview from './components/GameReview';
+import FullGameTrainer from './components/FullGameTrainer';
 import { defaultProgress } from './utils/storage';
 import './App.css';
 
@@ -44,6 +45,7 @@ export default function App() {
           />
         )}
         {mode === 'review' && <GameReview />}
+        {mode === 'fullgame' && <FullGameTrainer />}
       </main>
     </div>
   );

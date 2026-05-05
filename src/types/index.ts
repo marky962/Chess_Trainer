@@ -1,4 +1,4 @@
-export type TrainingMode = 'dashboard' | 'tactics' | 'openings' | 'endgames' | 'review';
+export type TrainingMode = 'dashboard' | 'tactics' | 'openings' | 'endgames' | 'review' | 'fullgame';
 
 export type Difficulty = 'beginner' | 'intermediate' | 'advanced';
 
@@ -50,4 +50,11 @@ export interface UserProgress {
   completedOpenings: string[];
   completedEndgames: string[];
   lastUpdated: string;
+}
+
+export interface GameTrainerStats {
+  skillLevel: number; // 1–5, adaptive current level
+  wins: number;
+  losses: number;
+  draws: number;
 }
