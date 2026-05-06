@@ -10,6 +10,8 @@ interface Props {
 }
 
 type Feedback = 'idle' | 'correct' | 'wrong' | 'completed';
+type ThemeFilter = 'all' | string;
+type DiffFilter = 'all' | 'beginner' | 'intermediate' | 'advanced';
 
 const THEME_LABELS: Record<string, string> = {
   fork: 'Fork',
@@ -31,8 +33,17 @@ export default function TacticsTrainer({ progress, onAttempt }: Props) {
   const [lastMove, setLastMove] = useState<{ from: string; to: string } | null>(null);
   const [selectedSquare, setSelectedSquare] = useState<string | null>(null);
   const [hintShown, setHintShown] = useState(false);
+  const [themeFilter, setThemeFilter] = useState<ThemeFilter>('all');
+  const [diffFilter, setDiffFilter] = useState<DiffFilter>('all');
 
-  const currentPuzzle: Puzzle = puzzles[selectedIndex];
+  const filteredPuzzles = puzzles.filter(p =>
+    (themeFilter === 'all' || p.theme === themeFilter) &&
+    (diffFilter === 'all' || p.difficulty === diffFilter)
+  );
+  const visiblePuzzles = filteredPuzzles.length > 0 ? filteredPuzzles : puzzles;
+
+  const currentPuzzle: Puzzle = visiblePuzzles[selectedIndex] ?? puzzles[0];
+  const currentGlobalIndex = puzzles.indexOf(currentPuzzle);
 
   const resetPuzzle = useCallback((puzzle: Puzzle) => {
     setGame(new Chess(puzzle.fen));
@@ -45,8 +56,11 @@ export default function TacticsTrainer({ progress, onAttempt }: Props) {
   }, []);
 
   useEffect(() => {
-    resetPuzzle(currentPuzzle);
-  }, [selectedIndex, currentPuzzle, resetPuzzle]);
+    const safeIndex = Math.min(selectedIndex, visiblePuzzles.length - 1);
+    if (safeIndex !== selectedIndex) setSelectedIndex(safeIndex);
+    resetPuzzle(visiblePuzzles[safeIndex] ?? puzzles[0]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedIndex, themeFilter, diffFilter]);
 
   const getHighlightSquares = (square: string, chess: Chess): Record<string, object> => {
     const moves = chess.moves({ square: square as never, verbose: true });
@@ -95,7 +109,7 @@ export default function TacticsTrainer({ progress, onAttempt }: Props) {
       setSelectedSquare(null);
       setOptionSquares({});
       onAttempt(currentPuzzle.id, false);
-      setTimeout(() => setFeedback('idle'), 1500);
+      setTimeout(() => setFeedback('idle'), 1200);
       return;
     }
 
@@ -173,14 +187,47 @@ export default function TacticsTrainer({ progress, onAttempt }: Props) {
     <div className="trainer-layout">
       <div className="trainer-sidebar">
         <h3 className="sidebar-title">Tactical Puzzles</h3>
+
+        {/* Difficulty filter */}
+        <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', marginBottom: '6px' }}>
+          {(['all', 'beginner', 'intermediate', 'advanced'] as const).map(d => (
+            <button key={d} onClick={() => { setDiffFilter(d); setSelectedIndex(0); }} style={{
+              fontSize: '0.62rem', fontWeight: 700, padding: '2px 7px', borderRadius: '999px', cursor: 'pointer', border: '1px solid',
+              background: diffFilter === d ? (d === 'all' ? '#6366f1' : difficultyColor[d as keyof typeof difficultyColor] ?? '#6366f1') : 'transparent',
+              color: diffFilter === d ? '#fff' : '#94a3b8',
+              borderColor: diffFilter === d ? 'transparent' : '#2d3148',
+            }}>
+              {d === 'all' ? 'All' : d.charAt(0).toUpperCase() + d.slice(1)}
+            </button>
+          ))}
+        </div>
+
+        {/* Theme filter */}
+        <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', marginBottom: '8px' }}>
+          {(['all', ...Object.keys(THEME_LABELS)] as const).map(t => (
+            <button key={t} onClick={() => { setThemeFilter(t); setSelectedIndex(0); }} style={{
+              fontSize: '0.6rem', fontWeight: 600, padding: '2px 6px', borderRadius: '999px', cursor: 'pointer', border: '1px solid',
+              background: themeFilter === t ? '#6366f155' : 'transparent',
+              color: themeFilter === t ? '#a5b4fc' : '#94a3b8',
+              borderColor: themeFilter === t ? '#6366f1' : '#2d3148',
+            }}>
+              {t === 'all' ? 'All themes' : THEME_LABELS[t]}
+            </button>
+          ))}
+        </div>
+
+        <div style={{ fontSize: '0.68rem', color: '#64748b', marginBottom: '6px' }}>
+          {visiblePuzzles.length} puzzle{visiblePuzzles.length !== 1 ? 's' : ''}
+        </div>
+
         <ul className="puzzle-list">
-          {puzzles.map((p, i) => (
+          {visiblePuzzles.map((p, i) => (
             <li key={p.id}>
               <button
                 className={`puzzle-item ${selectedIndex === i ? 'active' : ''} ${progress.completedPuzzles.includes(p.id) ? 'completed' : ''}`}
                 onClick={() => setSelectedIndex(i)}
               >
-                <span className="puzzle-num">#{i + 1}</span>
+                <span className="puzzle-num">#{puzzles.indexOf(p) + 1}</span>
                 <span className="puzzle-info">
                   <span className="puzzle-theme">{THEME_LABELS[p.theme]}</span>
                   <span className="puzzle-diff" style={{ color: difficultyColor[p.difficulty] }}>
@@ -207,7 +254,7 @@ export default function TacticsTrainer({ progress, onAttempt }: Props) {
 
       <div className="trainer-panel">
         <div className="panel-card">
-          <h3 className="panel-title">Puzzle #{selectedIndex + 1}</h3>
+          <h3 className="panel-title">Puzzle #{currentGlobalIndex + 1}</h3>
           <div className="puzzle-meta">
             <span className="tag" style={{ background: difficultyColor[currentPuzzle.difficulty] }}>
               {currentPuzzle.difficulty}
@@ -273,7 +320,8 @@ export default function TacticsTrainer({ progress, onAttempt }: Props) {
           </button>
           <button
             className="btn btn-primary"
-            onClick={() => setSelectedIndex((i) => Math.min(i + 1, puzzles.length - 1))}
+            onClick={() => setSelectedIndex((i) => Math.min(i + 1, visiblePuzzles.length - 1))}
+            disabled={selectedIndex >= visiblePuzzles.length - 1}
           >
             Next Puzzle →
           </button>

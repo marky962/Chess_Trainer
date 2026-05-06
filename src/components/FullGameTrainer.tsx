@@ -76,6 +76,9 @@ export default function FullGameTrainer() {
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analyzeProgress, setAnalyzeProgress] = useState(0);
 
+  // Live evaluation bar
+  const [liveEval, setLiveEval] = useState<number | null>(null);
+
   const isThinkingRef = useRef(false);
   const moveListRef = useRef<HTMLDivElement>(null);
   const reviewListRef = useRef<HTMLDivElement>(null);
@@ -111,6 +114,19 @@ export default function FullGameTrainer() {
     }, 60);
     return () => { clearTimeout(t); };
   }, [game, trainerMode, gameStatus, playerColor, isAIThinking]);
+
+  // Compute live eval during play (depth 1 = fast, ~30ms)
+  useEffect(() => {
+    if (gameStatus !== 'playing' && gameStatus !== 'ended') { setLiveEval(null); return; }
+    const chess = new Chess(game.fen());
+    if (chess.isCheckmate()) { setLiveEval(chess.turn() === 'w' ? -9999 : 9999); return; }
+    if (chess.isDraw() || chess.isStalemate()) { setLiveEval(0); return; }
+    const t = setTimeout(() => {
+      const a = analyzePosition(new Chess(game.fen()), null, 1);
+      setLiveEval(a.bestScore);
+    }, 80);
+    return () => clearTimeout(t);
+  }, [game, gameStatus]);
 
   const endGame = useCallback((outcome: GameResult, reason?: string) => {
     setGameStatus('ended');
@@ -434,6 +450,61 @@ export default function FullGameTrainer() {
       {adv > 0 && <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#94a3b8', marginLeft: '0.2rem' }}>+{adv}</span>}
     </div>
   );
+
+  // ── Eval bar ─────────────────────────────────────────────────────────────────
+  const renderEvalBar = (score: number | null) => {
+    const resolved = score ?? 0;
+    const isMate = Math.abs(resolved) > 9000;
+    const whitePct = isMate
+      ? (resolved > 0 ? 100 : 0)
+      : Math.max(2, Math.min(98, 50 + 50 * Math.tanh(resolved / 600)));
+    const label = isMate
+      ? (resolved > 0 ? 'M' : '-M')
+      : (resolved >= 0 ? '+' : '') + (resolved / 100).toFixed(1);
+    const labelOnWhite = whitePct > 50;
+
+    return (
+      <div style={{
+        display: 'flex', flexDirection: 'column',
+        width: '18px', height: '480px',
+        border: '1px solid rgba(255,255,255,0.08)', borderRadius: '4px',
+        overflow: 'hidden', cursor: 'default', flexShrink: 0,
+      }}
+        title={label}
+      >
+        {/* Black section (top) */}
+        <div style={{
+          background: '#1a1d27',
+          flex: `${100 - whitePct} 0 0`,
+          width: '100%',
+          transition: 'flex 0.4s ease',
+          display: 'flex', alignItems: 'flex-start', justifyContent: 'center',
+          paddingTop: '3px',
+        }}>
+          {!labelOnWhite && (
+            <span style={{ fontSize: '0.5rem', fontWeight: 800, color: '#94a3b8', writingMode: 'vertical-rl', transform: 'rotate(180deg)' }}>
+              {label}
+            </span>
+          )}
+        </div>
+        {/* White section (bottom) */}
+        <div style={{
+          background: '#e2e8f0',
+          flex: `${whitePct} 0 0`,
+          width: '100%',
+          transition: 'flex 0.4s ease',
+          display: 'flex', alignItems: 'flex-end', justifyContent: 'center',
+          paddingBottom: '3px',
+        }}>
+          {labelOnWhite && (
+            <span style={{ fontSize: '0.5rem', fontWeight: 800, color: '#374151', writingMode: 'vertical-rl' }}>
+              {label}
+            </span>
+          )}
+        </div>
+      </div>
+    );
+  };
 
   // Helpers for player interaction
   const getHighlightSquares = (square: string, chess: Chess): Record<string, object> => {
@@ -898,19 +969,23 @@ export default function FullGameTrainer() {
             const { byPlayer, byAI, playerAdv } = getCaptureStats(gameMoves.slice(0, reviewIndex));
             const aiPieceColor = playerColor;
             const plPieceColor = aiColor;
+            const reviewEval = analysisResults[reviewIndex]?.bestScore ?? null;
             return (
-              <>
-                {renderCapturedBar(byAI, aiPieceColor, playerAdv < 0 ? -playerAdv : 0)}
-                <Chessboard
-                  position={reviewFen}
-                  arePiecesDraggable={false}
-                  customSquareStyles={getReviewSquareStyles()}
-                  customArrows={getReviewArrows()}
-                  boardOrientation={boardFlipped ? 'black' : 'white'}
-                  boardWidth={480}
-                />
-                {renderCapturedBar(byPlayer, plPieceColor, playerAdv > 0 ? playerAdv : 0)}
-              </>
+              <div style={{ display: 'flex', gap: '6px', alignItems: 'flex-start' }}>
+                {renderEvalBar(reviewEval)}
+                <div style={{ display: 'flex', flexDirection: 'column' }}>
+                  {renderCapturedBar(byAI, aiPieceColor, playerAdv < 0 ? -playerAdv : 0)}
+                  <Chessboard
+                    position={reviewFen}
+                    arePiecesDraggable={false}
+                    customSquareStyles={getReviewSquareStyles()}
+                    customArrows={getReviewArrows()}
+                    boardOrientation={boardFlipped ? 'black' : 'white'}
+                    boardWidth={480}
+                  />
+                  {renderCapturedBar(byPlayer, plPieceColor, playerAdv > 0 ? playerAdv : 0)}
+                </div>
+              </div>
             );
           })()}
           <div className="review-nav-bar">
@@ -1057,23 +1132,27 @@ export default function FullGameTrainer() {
       <div className="board-area">
         {(() => {
           const { byPlayer, byAI, playerAdv } = getCaptureStats(gameMoves);
-          const aiPieceColor = playerColor;   // AI captured player's pieces → show player's color
-          const plPieceColor = aiColor;       // Player captured AI's pieces → show AI's color
+          const aiPieceColor = playerColor;
+          const plPieceColor = aiColor;
+          const evalScore = liveEval;
           return (
-            <>
-              {renderCapturedBar(byAI, aiPieceColor, playerAdv < 0 ? -playerAdv : 0)}
-              <Chessboard
-                position={game.fen()}
-                onPieceDrop={onPieceDrop}
-                onSquareClick={handleSquareClick}
-                customSquareStyles={getPlayingSquareStyles()}
-                customArrows={trainerMode && gameStatus === 'playing' ? getTrainerArrows() : []}
-                boardOrientation={boardFlipped ? 'black' : 'white'}
-                arePiecesDraggable={gameStatus === 'playing' && !isAIThinking && game.turn() === playerColor}
-                boardWidth={480}
-              />
-              {renderCapturedBar(byPlayer, plPieceColor, playerAdv > 0 ? playerAdv : 0)}
-            </>
+            <div style={{ display: 'flex', gap: '6px', alignItems: 'flex-start' }}>
+              {renderEvalBar(evalScore)}
+              <div style={{ display: 'flex', flexDirection: 'column' }}>
+                {renderCapturedBar(byAI, aiPieceColor, playerAdv < 0 ? -playerAdv : 0)}
+                <Chessboard
+                  position={game.fen()}
+                  onPieceDrop={onPieceDrop}
+                  onSquareClick={handleSquareClick}
+                  customSquareStyles={getPlayingSquareStyles()}
+                  customArrows={trainerMode && gameStatus === 'playing' ? getTrainerArrows() : []}
+                  boardOrientation={boardFlipped ? 'black' : 'white'}
+                  arePiecesDraggable={gameStatus === 'playing' && !isAIThinking && game.turn() === playerColor}
+                  boardWidth={480}
+                />
+                {renderCapturedBar(byPlayer, plPieceColor, playerAdv > 0 ? playerAdv : 0)}
+              </div>
+            </div>
           );
         })()}
         {isAIThinking && <div className="thinking-indicator">AI is thinking...</div>}
