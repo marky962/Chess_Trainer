@@ -5,13 +5,14 @@ import { Chess } from 'chess.js';
 import { GameTrainerStats } from '../types';
 import {
   getAIMove, analyzePosition, explainMove, SKILL_LABELS, SKILL_COLORS,
-  QUALITY_LABEL, QUALITY_COLOR, PositionAnalysis,
+  QUALITY_LABEL, QUALITY_COLOR, PositionAnalysis, MoveQuality, calculateAccuracy,
   AIPersonality, getRandomPersonality, PERSONALITY_NAMES, PERSONALITY_DESCRIPTIONS, PERSONALITY_COLORS,
 } from '../utils/chessAI';
 import { loadGameStats, saveGameStats } from '../utils/storage';
 
-type GameStatus = 'setup' | 'playing' | 'ended' | 'review';
+type GameStatus = 'setup' | 'playing' | 'ended' | 'review' | 'drill';
 type GameResult = 'win' | 'loss' | 'draw';
+type DrillPhase = 'attempt' | 'correct' | 'wrong' | 'revealed' | 'done';
 
 interface MoveRecord {
   from: string;
@@ -20,12 +21,32 @@ interface MoveRecord {
   color: 'w' | 'b';
 }
 
+interface DrillPosition {
+  fen: string;
+  bestMove: { from: string; to: string; promotion: string };
+  playerPlayed: string;
+  moveNum: number;
+  quality: MoveQuality;
+}
+
 export default function FullGameTrainer() {
   const [gameStats, setGameStats] = useState<GameTrainerStats>(() => loadGameStats());
   const [adaptiveMode, setAdaptiveMode] = useState(true);
   const [manualLevel, setManualLevel] = useState(2);
   const [playerColor, setPlayerColor] = useState<'w' | 'b'>('w');
   const [personality, setPersonality] = useState<AIPersonality>(() => getRandomPersonality());
+
+  // Accuracy + drill
+  const [accuracy, setAccuracy] = useState<number | null>(null);
+  const [drillPositions, setDrillPositions] = useState<DrillPosition[]>([]);
+  const [drillIndex, setDrillIndex] = useState(0);
+  const [drillPhase, setDrillPhase] = useState<DrillPhase>('attempt');
+  const [drillBoardFen, setDrillBoardFen] = useState('');
+  const [drillAttemptMove, setDrillAttemptMove] = useState<{ from: string; to: string } | null>(null);
+  const [drillSolvedCount, setDrillSolvedCount] = useState(0);
+  const [drillResults, setDrillResults] = useState<('solved' | 'revealed' | null)[]>([]);
+  const [drillSelectedSquare, setDrillSelectedSquare] = useState<string | null>(null);
+  const [drillOptionSquares, setDrillOptionSquares] = useState<Record<string, object>>({});
 
   const [game, setGame] = useState<Chess>(() => new Chess());
   const [gameStatus, setGameStatus] = useState<GameStatus>('setup');
@@ -194,11 +215,11 @@ export default function FullGameTrainer() {
     setIsAnalyzing(true);
     setAnalyzeProgress(0);
     setAnalysisResults([]);
+    setAccuracy(null);
+    setDrillPositions([]);
 
-    // Defer analysis so the UI transitions first
     setTimeout(() => {
       const results: PositionAnalysis[] = [];
-      // Analyze every position except the final one (no move to play from there)
       for (let i = 0; i < gameMoves.length; i++) {
         const chess = new Chess(gamePositions[i]);
         const played = gameMoves[i];
@@ -206,9 +227,158 @@ export default function FullGameTrainer() {
         setAnalyzeProgress(i + 1);
       }
       setAnalysisResults(results);
+
+      // Accuracy
+      const movesColors = gameMoves.map(m => m.color);
+      setAccuracy(calculateAccuracy(results, movesColors, playerColor));
+
+      // Drill positions: player mistakes and blunders only
+      const drills: DrillPosition[] = [];
+      for (let i = 0; i < gameMoves.length; i++) {
+        const move = gameMoves[i];
+        const r = results[i];
+        if (move.color === playerColor &&
+            (r.quality === 'mistake' || r.quality === 'blunder') &&
+            r.bestMove) {
+          drills.push({
+            fen: gamePositions[i],
+            bestMove: r.bestMove,
+            playerPlayed: move.san,
+            moveNum: Math.floor(i / 2) + 1,
+            quality: r.quality,
+          });
+        }
+      }
+      setDrillPositions(drills);
       setIsAnalyzing(false);
     }, 60);
-  }, [gamePositions, gameMoves]);
+  }, [gamePositions, gameMoves, playerColor]);
+
+  // ── Drill functions ───────────────────────────────────────────────────────
+  const startDrill = () => {
+    if (drillPositions.length === 0) return;
+    setGameStatus('drill');
+    setDrillIndex(0);
+    setDrillPhase('attempt');
+    setDrillBoardFen(drillPositions[0].fen);
+    setDrillAttemptMove(null);
+    setDrillSolvedCount(0);
+    setDrillResults(new Array(drillPositions.length).fill(null));
+    setDrillSelectedSquare(null);
+    setDrillOptionSquares({});
+  };
+
+  const advanceDrill = (fromIndex: number) => {
+    const next = fromIndex + 1;
+    if (next >= drillPositions.length) {
+      setDrillPhase('done');
+      return;
+    }
+    setDrillIndex(next);
+    setDrillBoardFen(drillPositions[next].fen);
+    setDrillPhase('attempt');
+    setDrillAttemptMove(null);
+    setDrillSelectedSquare(null);
+    setDrillOptionSquares({});
+  };
+
+  const retryDrill = () => {
+    const drill = drillPositions[drillIndex];
+    if (!drill) return;
+    setDrillBoardFen(drill.fen);
+    setDrillAttemptMove(null);
+    setDrillSelectedSquare(null);
+    setDrillOptionSquares({});
+    setDrillPhase('attempt');
+  };
+
+  const showDrillAnswer = () => {
+    const drill = drillPositions[drillIndex];
+    if (!drill) return;
+    setDrillBoardFen(drill.fen);
+    setDrillAttemptMove(null);
+    setDrillSelectedSquare(null);
+    setDrillOptionSquares({});
+    setDrillResults(prev => {
+      const n = [...prev];
+      if (!n[drillIndex]) n[drillIndex] = 'revealed';
+      return n;
+    });
+    setDrillPhase('revealed');
+  };
+
+  const handleDrillMove = (from: string, to: string) => {
+    const drill = drillPositions[drillIndex];
+    if (!drill || drillPhase !== 'attempt') return;
+
+    const tmp = new Chess(drill.fen);
+    const m = tmp.move({ from, to, promotion: 'q' });
+    if (!m) {
+      const piece = new Chess(drill.fen).get(to as never);
+      const turn = new Chess(drill.fen).turn();
+      if (piece && piece.color === turn) {
+        setDrillSelectedSquare(to);
+        setDrillOptionSquares(getHighlightSquares(to, new Chess(drill.fen)));
+      } else {
+        setDrillSelectedSquare(null);
+        setDrillOptionSquares({});
+      }
+      return;
+    }
+
+    const result = analyzePosition(new Chess(drill.fen), { from, to }, 2);
+    const isCorrect = result.quality === 'best' || result.quality === 'excellent' || result.quality === 'good';
+
+    setDrillBoardFen(tmp.fen());
+    setDrillAttemptMove({ from, to });
+    setDrillOptionSquares({});
+    setDrillSelectedSquare(null);
+
+    if (isCorrect) {
+      setDrillSolvedCount(c => c + 1);
+      setDrillResults(prev => { const n = [...prev]; n[drillIndex] = 'solved'; return n; });
+      setDrillPhase('correct');
+    } else {
+      setDrillPhase('wrong');
+    }
+  };
+
+  const handleDrillSquareClick = (square: string) => {
+    if (drillPhase !== 'attempt') return;
+    const drill = drillPositions[drillIndex];
+    if (!drill) return;
+    const drillChess = new Chess(drill.fen);
+
+    if (drillSelectedSquare === square) { setDrillSelectedSquare(null); setDrillOptionSquares({}); return; }
+    if (drillSelectedSquare) { handleDrillMove(drillSelectedSquare, square); return; }
+
+    const piece = drillChess.get(square as never);
+    if (piece && piece.color === drillChess.turn()) {
+      setDrillSelectedSquare(square);
+      setDrillOptionSquares(getHighlightSquares(square, drillChess));
+    }
+  };
+
+  const onDrillPieceDrop = (from: string, to: string) => {
+    if (drillPhase !== 'attempt') return false;
+    handleDrillMove(from, to);
+    return true;
+  };
+
+  const getDrillArrows = (): Arrow[] => {
+    if (!drillPositions.length || drillIndex >= drillPositions.length) return [];
+    const drill = drillPositions[drillIndex];
+    if (drillPhase === 'correct' && drillAttemptMove) {
+      return [[drillAttemptMove.from, drillAttemptMove.to, 'rgba(34,197,94,0.9)'] as Arrow];
+    }
+    if (drillPhase === 'revealed' && drill.bestMove) {
+      return [[drill.bestMove.from, drill.bestMove.to, 'rgba(34,197,94,0.9)'] as Arrow];
+    }
+    return [];
+  };
+
+  const accuracyColor = (acc: number) =>
+    acc >= 80 ? '#22c55e' : acc >= 65 ? '#84cc16' : acc >= 50 ? '#f59e0b' : '#ef4444';
 
   // Helpers for player interaction
   const getHighlightSquares = (square: string, chess: Chess): Record<string, object> => {
@@ -354,6 +524,163 @@ export default function FullGameTrainer() {
     return pairs;
   };
 
+  // ── Drill screen ──────────────────────────────────────────────────────────
+  if (gameStatus === 'drill') {
+    const drill = drillPhase !== 'done' ? drillPositions[drillIndex] : null;
+    const isDone = drillPhase === 'done';
+
+    return (
+      <div className="trainer-layout">
+        {/* Left: drill list */}
+        <div className="trainer-sidebar">
+          <h3 className="sidebar-title">Mistake Drill</h3>
+          {!isDone && (
+            <p className="skill-sub" style={{ marginBottom: '0.5rem', paddingLeft: '0.25rem' }}>
+              Position {drillIndex + 1} of {drillPositions.length}
+            </p>
+          )}
+          <div className="fullgame-moves">
+            {drillPositions.map((d, i) => {
+              const status = drillResults[i];
+              return (
+                <div key={i} style={{
+                  display: 'flex', alignItems: 'center', gap: '0.4rem',
+                  padding: '0.3rem 0.5rem', borderRadius: '4px',
+                  background: i === drillIndex && !isDone ? 'rgba(255,255,255,0.07)' : 'transparent',
+                  opacity: isDone || i <= drillIndex ? 1 : 0.45,
+                }}>
+                  <span className="move-num">{d.moveNum}.</span>
+                  <span style={{ color: QUALITY_COLOR[d.quality], fontFamily: 'Fira Mono, monospace', fontSize: '0.85rem' }}>
+                    {d.playerPlayed}
+                    <span style={{ fontSize: '0.65rem', marginLeft: '2px' }}>{QUALITY_LABEL[d.quality]}</span>
+                  </span>
+                  <span style={{ marginLeft: 'auto', fontSize: '0.8rem' }}>
+                    {status === 'solved' && <span style={{ color: '#22c55e' }}>✓</span>}
+                    {status === 'revealed' && <span style={{ color: '#94a3b8' }}>—</span>}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Center: board */}
+        <div className="board-area">
+          <Chessboard
+            position={isDone ? (drillPositions[drillPositions.length - 1]?.fen ?? new Chess().fen()) : drillBoardFen}
+            onPieceDrop={onDrillPieceDrop}
+            onSquareClick={handleDrillSquareClick}
+            customSquareStyles={drillPhase === 'attempt' ? drillOptionSquares : {}}
+            customArrows={getDrillArrows()}
+            boardOrientation={playerColor === 'b' ? 'black' : 'white'}
+            arePiecesDraggable={drillPhase === 'attempt'}
+            boardWidth={480}
+          />
+          {!isDone && (
+            <div className="turn-banner">
+              {drillPhase === 'attempt' && 'Find the best move'}
+              {drillPhase === 'correct' && 'Correct!'}
+              {drillPhase === 'wrong' && 'Not quite — try again or see the answer'}
+              {drillPhase === 'revealed' && 'Best move shown'}
+            </div>
+          )}
+        </div>
+
+        {/* Right: feedback + actions */}
+        <div className="trainer-panel">
+          {isDone ? (
+            <>
+              <div className={`feedback-card ${drillSolvedCount === drillPositions.length ? 'completed' : drillSolvedCount > 0 ? 'stalemate' : 'wrong'}`}>
+                <div style={{ fontSize: '1.1rem', fontWeight: 700 }}>
+                  Drill Complete — {drillSolvedCount}/{drillPositions.length} solved
+                </div>
+                <p style={{ fontSize: '0.8rem', marginTop: '0.25rem', opacity: 0.85 }}>
+                  {drillSolvedCount === drillPositions.length
+                    ? 'Perfect — you found every improvement!'
+                    : drillSolvedCount === 0
+                    ? 'Study the answers and look for these patterns next game.'
+                    : 'Good effort — keep working on those positions.'}
+                </p>
+              </div>
+              <div className="panel-actions" style={{ flexDirection: 'column', gap: '0.5rem' }}>
+                <button className="btn btn-primary" style={{ width: '100%' }} onClick={() => setGameStatus('review')}>Back to Review</button>
+                <button className="btn btn-secondary" style={{ width: '100%' }} onClick={() => startGame(playerColor)}>Play Again</button>
+              </div>
+            </>
+          ) : drill && (
+            <>
+              <div className="panel-card">
+                <h4 style={{ marginBottom: '0.5rem' }}>
+                  Position {drillIndex + 1}
+                  <span className="skill-sub" style={{ marginLeft: '0.5rem' }}>Move {drill.moveNum}</span>
+                </h4>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.5rem' }}>
+                  <span className="analysis-label">You played</span>
+                  <span style={{ color: QUALITY_COLOR[drill.quality], fontFamily: 'Fira Mono, monospace', fontWeight: 700 }}>
+                    {drill.playerPlayed}
+                  </span>
+                  <span className="quality-badge" style={{ color: QUALITY_COLOR[drill.quality], borderColor: QUALITY_COLOR[drill.quality] }}>
+                    {QUALITY_LABEL[drill.quality]}
+                  </span>
+                </div>
+                <p className="panel-desc" style={{ margin: 0 }}>
+                  {drillPhase === 'attempt' && 'Find a stronger move in this position.'}
+                  {drillPhase === 'correct' && 'Well done — that\'s a strong improvement!'}
+                  {drillPhase === 'wrong' && 'That move doesn\'t improve the position enough.'}
+                  {drillPhase === 'revealed' && 'The best move is shown with the green arrow.'}
+                </p>
+              </div>
+
+              {drillPhase === 'correct' && (
+                <div className="feedback-card completed">
+                  <span style={{ fontWeight: 700 }}>Correct! ✓</span>
+                  {drillAttemptMove && (() => {
+                    try {
+                      const tmp = new Chess(drill.fen);
+                      const m = tmp.move({ from: drillAttemptMove.from, to: drillAttemptMove.to, promotion: 'q' });
+                      return m ? <p style={{ fontSize: '0.78rem', marginTop: '0.2rem', opacity: 0.85 }}>You played {m.san} — a good move.</p> : null;
+                    } catch { return null; }
+                  })()}
+                </div>
+              )}
+
+              <div className="panel-actions" style={{ flexDirection: 'column', gap: '0.5rem' }}>
+                {drillPhase === 'correct' && (
+                  <button className="btn btn-primary" style={{ width: '100%' }} onClick={() => advanceDrill(drillIndex)}>
+                    Next Drill →
+                  </button>
+                )}
+                {drillPhase === 'wrong' && (
+                  <>
+                    <button className="btn btn-secondary" style={{ width: '100%' }} onClick={retryDrill}>Try Again</button>
+                    <button className="btn btn-secondary" style={{ width: '100%' }} onClick={showDrillAnswer}>Show Answer</button>
+                  </>
+                )}
+                {drillPhase === 'revealed' && (
+                  <button className="btn btn-primary" style={{ width: '100%' }} onClick={() => advanceDrill(drillIndex)}>
+                    Got it, Next →
+                  </button>
+                )}
+                {drillPhase === 'attempt' && (
+                  <button className="btn btn-secondary" style={{ width: '100%' }} onClick={showDrillAnswer}>
+                    Skip / Show Answer
+                  </button>
+                )}
+                <button
+                  className="btn btn-secondary"
+                  style={{ width: '100%', opacity: 0.6 }}
+                  onClick={() => setGameStatus('review')}
+                >
+                  Back to Review
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   // ── Setup screen ──────────────────────────────────────────────────────────
   if (gameStatus === 'setup') {
     const totalGames = gameStats.wins + gameStats.losses + gameStats.draws;
@@ -448,6 +775,25 @@ export default function FullGameTrainer() {
             <div className="analysis-progress">
               <div className="analysis-progress-bar" style={{ width: `${(analyzeProgress / gameMoves.length) * 100}%` }} />
               <span className="skill-sub">Analyzing {analyzeProgress}/{gameMoves.length}...</span>
+            </div>
+          )}
+          {!isAnalyzing && accuracy !== null && (
+            <div style={{ padding: '0.5rem 0.6rem', marginBottom: '0.5rem', background: 'rgba(255,255,255,0.04)', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.08)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Your accuracy</span>
+                <span style={{ fontSize: '1.15rem', fontWeight: 800, color: accuracyColor(accuracy) }}>{accuracy}%</span>
+              </div>
+              <div style={{ display: 'flex', gap: '0.25rem', flexWrap: 'wrap', marginTop: '0.35rem' }}>
+                {(['best', 'excellent', 'good', 'inaccuracy', 'mistake', 'blunder'] as const).map(q => {
+                  const cnt = analysisResults.filter((r, i) => gameMoves[i]?.color === playerColor && r.quality === q).length;
+                  if (cnt === 0) return null;
+                  return (
+                    <span key={q} title={q} style={{ fontSize: '0.65rem', color: QUALITY_COLOR[q], border: `1px solid ${QUALITY_COLOR[q]}55`, borderRadius: '3px', padding: '0.1rem 0.3rem' }}>
+                      {cnt}{QUALITY_LABEL[q] || '✓'}
+                    </span>
+                  );
+                })}
+              </div>
             </div>
           )}
           <div className="fullgame-moves" ref={reviewListRef}>
@@ -600,6 +946,11 @@ export default function FullGameTrainer() {
           )}
 
           <div className="panel-actions" style={{ flexDirection: 'column', gap: '0.5rem' }}>
+            {!isAnalyzing && drillPositions.length > 0 && (
+              <button className="btn btn-primary" style={{ width: '100%', background: '#f59e0b', borderColor: '#f59e0b' }} onClick={startDrill}>
+                Drill {drillPositions.length} Mistake{drillPositions.length !== 1 ? 's' : ''}
+              </button>
+            )}
             <button className="btn btn-primary" style={{ width: '100%' }} onClick={() => startGame(playerColor)}>Rematch</button>
             <button className="btn btn-secondary" style={{ width: '100%' }} onClick={() => setGameStatus('setup')}>Change Settings</button>
           </div>

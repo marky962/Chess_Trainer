@@ -599,3 +599,29 @@ export function explainMove(chess: Chess, move: AIMove): string {
   const sentence = first.charAt(0).toUpperCase() + first.slice(1);
   return rest.length > 0 ? `${sentence}, and ${rest.join(', ')}.` : `${sentence}.`;
 }
+
+// ── Accuracy ──────────────────────────────────────────────────────────────────
+
+// Returns 0–100 game accuracy for one player using a winrate-based formula
+// (similar to Chess.com: 103.1668 * exp(-0.04354 * avgCpLoss) - 3.1669).
+export function calculateAccuracy(
+  analysisResults: PositionAnalysis[],
+  movesColors: ('w' | 'b')[],
+  playerColor: 'w' | 'b',
+): number | null {
+  let totalCpLoss = 0;
+  let count = 0;
+  for (let i = 0; i < analysisResults.length; i++) {
+    const r = analysisResults[i];
+    if (movesColors[i] !== playerColor || r.playedScore === null) continue;
+    const cpLoss = playerColor === 'w'
+      ? Math.max(0, r.bestScore - r.playedScore)
+      : Math.max(0, r.playedScore - r.bestScore);
+    totalCpLoss += cpLoss;
+    count++;
+  }
+  if (count === 0) return null;
+  const avgCpLoss = totalCpLoss / count;
+  const raw = 103.1668 * Math.exp(-0.04354 * avgCpLoss) - 3.1669;
+  return Math.max(0, Math.min(100, Math.round(raw)));
+}
