@@ -167,7 +167,9 @@ export type MoveQuality = 'best' | 'excellent' | 'good' | 'inaccuracy' | 'mistak
 
 export interface PositionAnalysis {
   bestMove: AIMove | null;
+  secondBestMove: AIMove | null;
   bestScore: number;
+  secondBestScore: number | null;
   playedScore: number | null;
   quality: MoveQuality;
   isBestMove: boolean;
@@ -180,7 +182,7 @@ export function analyzePosition(
   playedMove: { from: string; to: string } | null,
   depth = 2
 ): PositionAnalysis {
-  const empty: PositionAnalysis = { bestMove: null, bestScore: 0, playedScore: null, quality: 'best', isBestMove: true };
+  const empty: PositionAnalysis = { bestMove: null, secondBestMove: null, bestScore: 0, secondBestScore: null, playedScore: null, quality: 'best', isBestMove: true };
   if (chess.isGameOver()) return empty;
 
   const isWhiteTurn = chess.turn() === 'w';
@@ -198,10 +200,15 @@ export function analyzePosition(
   // Sort so the best move comes first
   scored.sort((a, b) => isWhiteTurn ? b.score - a.score : a.score - b.score);
   const best = scored[0];
+  const second = scored.length > 1 ? scored[1] : null;
   const bestMove: AIMove = { from: best.m.from, to: best.m.to, promotion: best.m.promotion ?? 'q' };
+  const secondBestMove: AIMove | null = second
+    ? { from: second.m.from, to: second.m.to, promotion: second.m.promotion ?? 'q' }
+    : null;
+  const secondBestScore: number | null = second ? second.score : null;
 
   if (!playedMove) {
-    return { bestMove, bestScore: best.score, playedScore: null, quality: 'best', isBestMove: false };
+    return { bestMove, secondBestMove, bestScore: best.score, secondBestScore, playedScore: null, quality: 'best', isBestMove: false };
   }
 
   // Find score of the played move in our already-scored list
@@ -210,7 +217,7 @@ export function analyzePosition(
   );
 
   if (!playedEntry) {
-    return { bestMove, bestScore: best.score, playedScore: null, quality: 'good', isBestMove: false };
+    return { bestMove, secondBestMove, bestScore: best.score, secondBestScore, playedScore: null, quality: 'good', isBestMove: false };
   }
 
   const isBestMove = playedEntry.m.from === best.m.from && playedEntry.m.to === best.m.to;
@@ -227,7 +234,7 @@ export function analyzePosition(
     else                   quality = 'blunder';
   }
 
-  return { bestMove, bestScore: best.score, playedScore, quality, isBestMove };
+  return { bestMove, secondBestMove, bestScore: best.score, secondBestScore, playedScore, quality, isBestMove };
 }
 
 export const QUALITY_LABEL: Record<MoveQuality, string> = {
@@ -246,3 +253,79 @@ export const SKILL_LABELS: Record<number, string> = {
 export const SKILL_COLORS: Record<number, string> = {
   1: '#22c55e', 2: '#84cc16', 3: '#f59e0b', 4: '#ef4444', 5: '#a855f7',
 };
+
+const PIECE_NAMES: Record<string, string> = {
+  p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king',
+};
+
+// Generate a human-readable explanation for why a move is recommended.
+export function explainMove(chess: Chess, move: AIMove): string {
+  const piece = chess.get(move.from as never);
+  if (!piece) return 'Engine recommended move.';
+
+  // Castling: king slides two files
+  if (piece.type === 'k' && Math.abs(move.from.charCodeAt(0) - move.to.charCodeAt(0)) === 2) {
+    return 'Castling keeps the king safe and activates the rook — a key strategic priority.';
+  }
+
+  const tmp = new Chess(chess.fen());
+  const m = tmp.move({ from: move.from, to: move.to, promotion: move.promotion ?? 'q' });
+  if (!m) return 'Engine recommended move.';
+
+  if (tmp.isCheckmate()) return 'Delivers checkmate — the game ends immediately!';
+
+  const reasons: string[] = [];
+
+  // Capture with material gain analysis
+  if (m.captured) {
+    const capturedName = PIECE_NAMES[m.captured] ?? 'piece';
+    const moverName   = PIECE_NAMES[piece.type] ?? 'piece';
+    const gain = (PIECE_VALUES[m.captured] ?? 0) - (PIECE_VALUES[piece.type] ?? 0);
+    if (gain > 200)       reasons.push(`wins the ${capturedName} for free — a free material gain`);
+    else if (gain > 0)    reasons.push(`captures the ${capturedName} and wins material (${gain > 0 ? '+' : ''}${(gain / 100).toFixed(1)} pawns)`);
+    else if (gain === 0)  reasons.push(`trades the ${moverName} for the ${capturedName}, simplifying the position`);
+    else                  reasons.push(`captures the ${capturedName} — the tactical compensation outweighs the exchange`);
+  }
+
+  // Check / checkmate threat
+  if (tmp.isCheck()) reasons.push('puts the king in check, forcing a response and gaining tempo');
+
+  // Promotion
+  if (m.flags.includes('p')) return 'Promotes the pawn to a queen, massively increasing attacking power.';
+
+  // Center control
+  const center = ['d4', 'd5', 'e4', 'e5'];
+  if (center.includes(move.to)) reasons.push(`occupies the central square ${move.to}, fighting for board control`);
+
+  // Piece development from starting square
+  const startW: Record<string, string[]> = { n: ['b1','g1'], b: ['c1','f1'] };
+  const startB: Record<string, string[]> = { n: ['b8','g8'], b: ['c8','f8'] };
+  const startSquares = piece.color === 'w' ? startW[piece.type] : startB[piece.type];
+  if (startSquares?.includes(move.from)) reasons.push('develops a piece from its starting square, increasing activity');
+
+  // Pawn push toward promotion
+  if (piece.type === 'p') {
+    const toRank = parseInt(move.to[1]);
+    if (piece.color === 'w' && toRank >= 7) reasons.push('advances the pawn to the 7th rank — one step from promotion');
+    if (piece.color === 'b' && toRank <= 2) reasons.push('advances the pawn to the 2nd rank — one step from promotion');
+  }
+
+  // Fork detection: does the moved piece now attack two or more valuable enemy pieces?
+  const targets = tmp.moves({ square: move.to as never, verbose: true }) as { to: string }[];
+  const attacked = targets.filter((t) => {
+    const p = tmp.get(t.to as never);
+    return p && p.color !== piece.color && (PIECE_VALUES[p.type] ?? 0) >= 300;
+  });
+  if (attacked.length >= 2) reasons.push(`forks ${attacked.length} enemy pieces — at least one must be lost`);
+
+  // Generic fallback based on evaluation
+  if (reasons.length === 0) {
+    const pstGain = pstVal({ type: piece.type, color: piece.color }, move.to) - pstVal({ type: piece.type, color: piece.color }, move.from);
+    if (pstGain > 10) reasons.push('moves the piece to a more active and well-placed square');
+    else reasons.push('improves overall piece coordination and keeps the position solid');
+  }
+
+  const [first, ...rest] = reasons;
+  const sentence = first.charAt(0).toUpperCase() + first.slice(1);
+  return rest.length > 0 ? `${sentence}, and ${rest.join(', ')}.` : `${sentence}.`;
+}

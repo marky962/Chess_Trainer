@@ -4,7 +4,7 @@ import type { Arrow } from 'react-chessboard/dist/chessboard/types';
 import { Chess } from 'chess.js';
 import { GameTrainerStats } from '../types';
 import {
-  getAIMove, analyzePosition, SKILL_LABELS, SKILL_COLORS,
+  getAIMove, analyzePosition, explainMove, SKILL_LABELS, SKILL_COLORS,
   QUALITY_LABEL, QUALITY_COLOR, PositionAnalysis,
 } from '../utils/chessAI';
 import { loadGameStats, saveGameStats } from '../utils/storage';
@@ -35,6 +35,12 @@ export default function FullGameTrainer() {
   const [optionSquares, setOptionSquares] = useState<Record<string, object>>({});
   const [selectedSquare, setSelectedSquare] = useState<string | null>(null);
   const [boardFlipped, setBoardFlipped] = useState(false);
+
+  // Trainer mode
+  const [trainerMode, setTrainerMode] = useState(false);
+  const [trainerHint, setTrainerHint] = useState<PositionAnalysis | null>(null);
+  const [isComputingHint, setIsComputingHint] = useState(false);
+  const [showHintArrows, setShowHintArrows] = useState(true);
 
   // Full game history — populated during play, used in review
   const [gamePositions, setGamePositions] = useState<string[]>([]);  // FEN after each move; [0] = start
@@ -67,11 +73,33 @@ export default function FullGameTrainer() {
     }
   }, [reviewIndex, gameStatus]);
 
+  // Compute trainer hint whenever it's the player's turn
+  useEffect(() => {
+    if (!trainerMode || gameStatus !== 'playing' || game.turn() !== playerColor || isAIThinking) {
+      setTrainerHint(null);
+      return;
+    }
+    setIsComputingHint(true);
+    const t = setTimeout(() => {
+      const hint = analyzePosition(new Chess(game.fen()), null, 2);
+      setTrainerHint(hint);
+      setIsComputingHint(false);
+    }, 60);
+    return () => { clearTimeout(t); };
+  }, [game, trainerMode, gameStatus, playerColor, isAIThinking]);
+
   const endGame = useCallback((outcome: GameResult, reason?: string) => {
     setGameStatus('ended');
     setResult(outcome);
     const drawMsg = reason ? `Draw — ${reason}.` : "It's a draw.";
     setResultMessage({ win: 'You win! Well played.', loss: 'The AI wins this time.', draw: drawMsg }[outcome]);
+    setTrainerHint(null);
+
+    if (trainerMode) {
+      // Trainer games don't affect records or difficulty
+      setLevelChangeMsg('Training game — result not counted.');
+      return;
+    }
 
     setGameStats((prev) => {
       const newLevel =
@@ -95,7 +123,7 @@ export default function FullGameTrainer() {
       saveGameStats(updated);
       return updated;
     });
-  }, [adaptiveMode]);
+  }, [adaptiveMode, trainerMode]);
 
   // AI move trigger
   useEffect(() => {
@@ -152,6 +180,8 @@ export default function FullGameTrainer() {
     setLastMove(null);
     setOptionSquares({});
     setSelectedSquare(null);
+    setTrainerHint(null);
+    setIsComputingHint(false);
     isThinkingRef.current = false;
   };
 
@@ -277,6 +307,26 @@ export default function FullGameTrainer() {
     return arrows;
   };
 
+  // Arrows shown during trainer mode play
+  const getTrainerArrows = (): Arrow[] => {
+    if (!showHintArrows || !trainerHint?.bestMove) return [];
+    const arrows: Arrow[] = [];
+    arrows.push([trainerHint.bestMove.from, trainerHint.bestMove.to, 'rgba(34, 197, 94, 0.9)'] as Arrow);
+    if (trainerHint.secondBestMove) {
+      arrows.push([trainerHint.secondBestMove.from, trainerHint.secondBestMove.to, 'rgba(99, 102, 241, 0.55)'] as Arrow);
+    }
+    return arrows;
+  };
+
+  const getHintSAN = (move: { from: string; to: string; promotion: string } | null, fen: string): string => {
+    if (!move) return '—';
+    try {
+      const tmp = new Chess(fen);
+      const m = tmp.move({ from: move.from, to: move.to, promotion: 'q' });
+      return m?.san ?? `${move.from}-${move.to}`;
+    } catch { return `${move.from}-${move.to}`; }
+  };
+
   // Convert best move to SAN for display
   const getBestMoveSAN = (): string => {
     if (!reviewAnalysis?.bestMove) return '—';
@@ -350,6 +400,19 @@ export default function FullGameTrainer() {
             </div>
             {totalGames > 0 && <p className="skill-sub" style={{ marginTop: '0.5rem' }}>Win rate: {winRate}% over {totalGames} games</p>}
           </div>
+        </div>
+
+        <div className="panel-card" style={{ marginTop: '1rem' }}>
+          <h3 className="panel-title">Trainer Mode</h3>
+          <div className="mode-toggle" style={{ marginBottom: '0.5rem' }}>
+            <button className={`btn ${trainerMode ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setTrainerMode(true)}>On</button>
+            <button className={`btn ${!trainerMode ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setTrainerMode(false)}>Off</button>
+          </div>
+          <p className="panel-desc" style={{ marginTop: 0 }}>
+            {trainerMode
+              ? 'The engine will show you the best and second-best moves as arrows, plus an explanation. Games do not affect your record or difficulty.'
+              : 'Play normally. Results count toward your record and adaptive difficulty.'}
+          </p>
         </div>
 
         <div className="panel-card" style={{ marginTop: '1rem' }}>
@@ -572,6 +635,7 @@ export default function FullGameTrainer() {
           onPieceDrop={onPieceDrop}
           onSquareClick={handleSquareClick}
           customSquareStyles={getPlayingSquareStyles()}
+          customArrows={trainerMode && gameStatus === 'playing' ? getTrainerArrows() : []}
           boardOrientation={boardFlipped ? 'black' : 'white'}
           arePiecesDraggable={gameStatus === 'playing' && !isAIThinking && game.turn() === playerColor}
           boardWidth={480}
@@ -595,6 +659,64 @@ export default function FullGameTrainer() {
             <div><div className="skill-level-num" style={{ color: levelColor }}>{SKILL_LABELS[effectiveLevel]}</div></div>
           </div>
         </div>
+
+        {trainerMode && gameStatus === 'playing' && (
+          <div className="panel-card">
+            <div className="hint-header">
+              <h4>
+                <span style={{ color: '#38bdf8', marginRight: '0.4rem' }}>⚡</span>Trainer
+              </h4>
+              <button
+                className={`btn-hint ${showHintArrows ? 'active' : ''}`}
+                onClick={() => setShowHintArrows(v => !v)}
+              >
+                {showHintArrows ? 'Hide arrows' : 'Show arrows'}
+              </button>
+            </div>
+
+            {game.turn() !== playerColor && (
+              <p className="skill-sub" style={{ marginTop: '0.4rem' }}>Waiting for AI move…</p>
+            )}
+
+            {game.turn() === playerColor && isComputingHint && (
+              <p className="skill-sub" style={{ marginTop: '0.4rem' }}>Computing…</p>
+            )}
+
+            {game.turn() === playerColor && !isComputingHint && trainerHint?.bestMove && (
+              <ul className="hint-list">
+                <li>
+                  <div className="hint-body">
+                    <div className="hint-dot" style={{ background: '#22c55e' }} />
+                    <div>
+                      <span style={{ color: '#22c55e', fontWeight: 700 }}>Best: </span>
+                      <span style={{ fontFamily: 'Fira Mono, monospace' }}>
+                        {getHintSAN(trainerHint.bestMove, game.fen())}
+                      </span>
+                    </div>
+                  </div>
+                </li>
+                {trainerHint.secondBestMove && (
+                  <li>
+                    <div className="hint-body">
+                      <div className="hint-dot" style={{ background: '#818cf8' }} />
+                      <div>
+                        <span style={{ color: '#818cf8', fontWeight: 700 }}>2nd: </span>
+                        <span style={{ fontFamily: 'Fira Mono, monospace' }}>
+                          {getHintSAN(trainerHint.secondBestMove, game.fen())}
+                        </span>
+                      </div>
+                    </div>
+                  </li>
+                )}
+                <li>
+                  <p className="hint-sub" style={{ marginTop: '0.4rem', lineHeight: 1.6 }}>
+                    {explainMove(game, trainerHint.bestMove)}
+                  </p>
+                </li>
+              </ul>
+            )}
+          </div>
+        )}
 
         {gameStatus === 'ended' && result && (
           <div className={`feedback-card ${result === 'win' ? 'completed' : result === 'loss' ? 'wrong' : 'stalemate'}`}>
