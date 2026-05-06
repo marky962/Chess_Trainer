@@ -6,6 +6,7 @@ import { GameTrainerStats } from '../types';
 import {
   getAIMove, analyzePosition, explainMove, SKILL_LABELS, SKILL_COLORS,
   QUALITY_LABEL, QUALITY_COLOR, PositionAnalysis,
+  AIPersonality, getRandomPersonality, PERSONALITY_NAMES, PERSONALITY_DESCRIPTIONS, PERSONALITY_COLORS,
 } from '../utils/chessAI';
 import { loadGameStats, saveGameStats } from '../utils/storage';
 
@@ -24,6 +25,7 @@ export default function FullGameTrainer() {
   const [adaptiveMode, setAdaptiveMode] = useState(true);
   const [manualLevel, setManualLevel] = useState(2);
   const [playerColor, setPlayerColor] = useState<'w' | 'b'>('w');
+  const [personality, setPersonality] = useState<AIPersonality>(() => getRandomPersonality());
 
   const [game, setGame] = useState<Chess>(() => new Chess());
   const [gameStatus, setGameStatus] = useState<GameStatus>('setup');
@@ -141,7 +143,7 @@ export default function FullGameTrainer() {
         setIsAIThinking(false);
         return;
       }
-      const aiMove = getAIMove(game, effectiveLevel);
+      const aiMove = getAIMove(game, effectiveLevel, personality, gamePositions);
       if (aiMove) {
         const next = new Chess(game.fen());
         const m = next.move({ from: aiMove.from, to: aiMove.to, promotion: aiMove.promotion });
@@ -162,11 +164,12 @@ export default function FullGameTrainer() {
     }, 350 + Math.random() * 350);
 
     return () => { clearTimeout(timer); isThinkingRef.current = false; setIsAIThinking(false); };
-  }, [game, gameStatus, aiColor, effectiveLevel, endGame]);
+  }, [game, gameStatus, aiColor, effectiveLevel, personality, gamePositions, endGame]);
 
   const startGame = (color: 'w' | 'b' | 'random') => {
     const chosen: 'w' | 'b' = color === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : color;
     const startFen = new Chess().fen();
+    setPersonality(getRandomPersonality());
     setPlayerColor(chosen);
     setBoardFlipped(chosen === 'b');
     setGame(new Chess());
@@ -657,6 +660,24 @@ export default function FullGameTrainer() {
               {[1,2,3,4,5].map(n => <span key={n} className="skill-pip" style={{ background: n <= effectiveLevel ? levelColor : undefined }} />)}
             </div>
             <div><div className="skill-level-num" style={{ color: levelColor }}>{SKILL_LABELS[effectiveLevel]}</div></div>
+          </div>
+          <div style={{ marginTop: '0.6rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <span
+              style={{
+                display: 'inline-block',
+                padding: '0.15rem 0.55rem',
+                borderRadius: '999px',
+                fontSize: '0.72rem',
+                fontWeight: 700,
+                background: PERSONALITY_COLORS[personality] + '22',
+                color: PERSONALITY_COLORS[personality],
+                border: `1px solid ${PERSONALITY_COLORS[personality]}55`,
+                letterSpacing: '0.03em',
+              }}
+            >
+              {PERSONALITY_NAMES[personality]}
+            </span>
+            <span className="skill-sub" style={{ fontSize: '0.7rem' }}>{PERSONALITY_DESCRIPTIONS[personality]}</span>
           </div>
         </div>
 
