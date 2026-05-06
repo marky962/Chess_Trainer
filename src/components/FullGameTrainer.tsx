@@ -19,6 +19,7 @@ interface MoveRecord {
   to: string;
   san: string;
   color: 'w' | 'b';
+  captured?: string;
 }
 
 interface DrillPosition {
@@ -169,7 +170,7 @@ export default function FullGameTrainer() {
         const next = new Chess(game.fen());
         const m = next.move({ from: aiMove.from, to: aiMove.to, promotion: aiMove.promotion });
         if (m) {
-          const record: MoveRecord = { from: m.from, to: m.to, san: m.san, color: m.color as 'w' | 'b' };
+          const record: MoveRecord = { from: m.from, to: m.to, san: m.san, color: m.color as 'w' | 'b', captured: m.captured };
           setGamePositions((prev) => [...prev, next.fen()]);
           setGameMoves((prev) => [...prev, record]);
           setGame(next);
@@ -380,6 +381,41 @@ export default function FullGameTrainer() {
   const accuracyColor = (acc: number) =>
     acc >= 80 ? '#22c55e' : acc >= 65 ? '#84cc16' : acc >= 50 ? '#f59e0b' : '#ef4444';
 
+  // ── Captured pieces helpers ───────────────────────────────────────────────
+  const PIECE_GLYPHS: Record<string, Record<'w' | 'b', string>> = {
+    p: { w: '♙', b: '♟' }, n: { w: '♘', b: '♞' },
+    b: { w: '♗', b: '♝' }, r: { w: '♖', b: '♜' }, q: { w: '♕', b: '♛' },
+  };
+  const CAPTURE_ORDER = ['q', 'r', 'b', 'n', 'p'];
+  const MATERIAL_VAL: Record<string, number> = { q: 9, r: 5, b: 3, n: 3, p: 1 };
+
+  const getCaptureStats = (moves: MoveRecord[]) => {
+    const byPlayer: string[] = [];
+    const byAI: string[] = [];
+    for (const m of moves) {
+      if (!m.captured) continue;
+      if (m.color === playerColor) byPlayer.push(m.captured);
+      else byAI.push(m.captured);
+    }
+    const pScore = byPlayer.reduce((s, p) => s + (MATERIAL_VAL[p] ?? 0), 0);
+    const aScore = byAI.reduce((s, p) => s + (MATERIAL_VAL[p] ?? 0), 0);
+    return { byPlayer, byAI, playerAdv: pScore - aScore };
+  };
+
+  const renderCapturedBar = (pieces: string[], pieceColor: 'w' | 'b', adv: number) => (
+    <div style={{ display: 'flex', alignItems: 'center', minHeight: '1.5rem', padding: '0.15rem 0.4rem', gap: '0.15rem', flexWrap: 'wrap' }}>
+      {CAPTURE_ORDER.flatMap(type => {
+        const count = pieces.filter(p => p === type).length;
+        return Array.from({ length: count }, (_, i) => (
+          <span key={`${type}-${i}`} style={{ fontSize: '0.95rem', lineHeight: 1, opacity: pieceColor === 'b' ? 0.75 : 0.9 }}>
+            {PIECE_GLYPHS[type]?.[pieceColor]}
+          </span>
+        ));
+      })}
+      {adv > 0 && <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#94a3b8', marginLeft: '0.2rem' }}>+{adv}</span>}
+    </div>
+  );
+
   // Helpers for player interaction
   const getHighlightSquares = (square: string, chess: Chess): Record<string, object> => {
     const moves = chess.moves({ square: square as never, verbose: true });
@@ -421,7 +457,7 @@ export default function FullGameTrainer() {
       }
       return;
     }
-    const record: MoveRecord = { from: m.from, to: m.to, san: m.san, color: m.color as 'w' | 'b' };
+    const record: MoveRecord = { from: m.from, to: m.to, san: m.san, color: m.color as 'w' | 'b', captured: m.captured };
     setGamePositions((prev) => [...prev, next.fen()]);
     setGameMoves((prev) => [...prev, record]);
     setGame(next);
@@ -834,14 +870,25 @@ export default function FullGameTrainer() {
 
         {/* Center: board */}
         <div className="board-area">
-          <Chessboard
-            position={reviewFen}
-            arePiecesDraggable={false}
-            customSquareStyles={getReviewSquareStyles()}
-            customArrows={getReviewArrows()}
-            boardOrientation={boardFlipped ? 'black' : 'white'}
-            boardWidth={480}
-          />
+          {(() => {
+            const { byPlayer, byAI, playerAdv } = getCaptureStats(gameMoves.slice(0, reviewIndex));
+            const aiPieceColor = playerColor;
+            const plPieceColor = aiColor;
+            return (
+              <>
+                {renderCapturedBar(byAI, aiPieceColor, playerAdv < 0 ? -playerAdv : 0)}
+                <Chessboard
+                  position={reviewFen}
+                  arePiecesDraggable={false}
+                  customSquareStyles={getReviewSquareStyles()}
+                  customArrows={getReviewArrows()}
+                  boardOrientation={boardFlipped ? 'black' : 'white'}
+                  boardWidth={480}
+                />
+                {renderCapturedBar(byPlayer, plPieceColor, playerAdv > 0 ? playerAdv : 0)}
+              </>
+            );
+          })()}
           <div className="review-nav-bar">
             <button className="btn btn-nav" onClick={() => setReviewIndex(0)} disabled={reviewIndex === 0}>⏮</button>
             <button className="btn btn-nav" onClick={() => setReviewIndex(i => Math.max(0, i - 1))} disabled={reviewIndex === 0}>◀</button>
@@ -984,16 +1031,27 @@ export default function FullGameTrainer() {
       </div>
 
       <div className="board-area">
-        <Chessboard
-          position={game.fen()}
-          onPieceDrop={onPieceDrop}
-          onSquareClick={handleSquareClick}
-          customSquareStyles={getPlayingSquareStyles()}
-          customArrows={trainerMode && gameStatus === 'playing' ? getTrainerArrows() : []}
-          boardOrientation={boardFlipped ? 'black' : 'white'}
-          arePiecesDraggable={gameStatus === 'playing' && !isAIThinking && game.turn() === playerColor}
-          boardWidth={480}
-        />
+        {(() => {
+          const { byPlayer, byAI, playerAdv } = getCaptureStats(gameMoves);
+          const aiPieceColor = playerColor;   // AI captured player's pieces → show player's color
+          const plPieceColor = aiColor;       // Player captured AI's pieces → show AI's color
+          return (
+            <>
+              {renderCapturedBar(byAI, aiPieceColor, playerAdv < 0 ? -playerAdv : 0)}
+              <Chessboard
+                position={game.fen()}
+                onPieceDrop={onPieceDrop}
+                onSquareClick={handleSquareClick}
+                customSquareStyles={getPlayingSquareStyles()}
+                customArrows={trainerMode && gameStatus === 'playing' ? getTrainerArrows() : []}
+                boardOrientation={boardFlipped ? 'black' : 'white'}
+                arePiecesDraggable={gameStatus === 'playing' && !isAIThinking && game.turn() === playerColor}
+                boardWidth={480}
+              />
+              {renderCapturedBar(byPlayer, plPieceColor, playerAdv > 0 ? playerAdv : 0)}
+            </>
+          );
+        })()}
         {isAIThinking && <div className="thinking-indicator">AI is thinking...</div>}
         {gameStatus === 'playing' && !isAIThinking && (
           <div className="turn-banner">{game.turn() === playerColor ? 'Your turn' : "AI's turn"}</div>
