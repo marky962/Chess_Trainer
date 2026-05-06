@@ -149,18 +149,36 @@ export default function FullGameTrainer() {
     });
   }, [adaptiveMode, trainerMode]);
 
+  // Returns a human-readable draw reason for a position.
+  const drawReason = (chess: Chess): string => {
+    if (chess.isThreefoldRepetition()) return 'threefold repetition';
+    if (chess.isDrawByFiftyMoves()) return '50-move rule';
+    if (chess.isStalemate()) return 'stalemate';
+    return 'insufficient material';
+  };
+
   // AI move trigger
   useEffect(() => {
     if (gameStatus !== 'playing') return;
     if (game.turn() !== aiColor) return;
-    if (game.isGameOver() || game.isThreefoldRepetition()) return;
     if (isThinkingRef.current) return;
+
+    // If the position is already game-over before the AI moves (can happen due to
+    // React state-batching delivering `game` one tick before `gameStatus`), resolve
+    // it here rather than silently freezing.
+    if (game.isGameOver() || game.isThreefoldRepetition()) {
+      if (game.isCheckmate()) endGame('win');
+      else endGame('draw', drawReason(game));
+      return;
+    }
 
     isThinkingRef.current = true;
     setIsAIThinking(true);
 
     const timer = setTimeout(() => {
       if (game.isGameOver() || game.isThreefoldRepetition()) {
+        if (game.isCheckmate()) endGame('win');
+        else endGame('draw', drawReason(game));
         isThinkingRef.current = false;
         setIsAIThinking(false);
         return;
@@ -178,7 +196,8 @@ export default function FullGameTrainer() {
           if (next.isCheckmate()) endGame('loss');
           else if (next.isThreefoldRepetition()) endGame('draw', 'threefold repetition');
           else if (next.isStalemate()) endGame('draw', 'stalemate');
-          else if (next.isDraw()) endGame('draw', 'insufficient material');
+          else if (next.isDrawByFiftyMoves()) endGame('draw', '50-move rule');
+          else if (next.isDraw()) endGame('draw', drawReason(next));
         }
       }
       isThinkingRef.current = false;
@@ -444,6 +463,10 @@ export default function FullGameTrainer() {
   };
 
   const tryPlayerMove = (from: string, to: string) => {
+    if (game.isGameOver() || game.isThreefoldRepetition()) {
+      endGame('draw', drawReason(game));
+      return;
+    }
     const next = new Chess(game.fen());
     const m = next.move({ from, to, promotion: 'q' });
     if (!m) {
@@ -467,7 +490,8 @@ export default function FullGameTrainer() {
     if (next.isCheckmate()) endGame('win');
     else if (next.isThreefoldRepetition()) endGame('draw', 'threefold repetition');
     else if (next.isStalemate()) endGame('draw', 'stalemate');
-    else if (next.isDraw()) endGame('draw', 'insufficient material');
+    else if (next.isDrawByFiftyMoves()) endGame('draw', '50-move rule');
+    else if (next.isDraw()) endGame('draw', drawReason(next));
   };
 
   const onPieceDrop = (from: string, to: string) => {
