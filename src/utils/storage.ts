@@ -1,4 +1,4 @@
-import { UserProgress, GameTrainerStats } from '../types';
+import { UserProgress, GameTrainerStats, GameRecord } from '../types';
 
 const STORAGE_KEY = 'chess-trainer-progress';
 
@@ -58,4 +58,30 @@ export function saveGameStats(stats: GameTrainerStats): void {
   try {
     localStorage.setItem(GAME_TRAINER_KEY, JSON.stringify(stats));
   } catch {}
+}
+
+const GAME_HISTORY_KEY = 'chess-trainer-game-history';
+const MAX_HISTORY = 50;
+
+export function loadGameHistory(): GameRecord[] {
+  try {
+    const raw = localStorage.getItem(GAME_HISTORY_KEY);
+    if (!raw) return [];
+    return JSON.parse(raw) as GameRecord[];
+  } catch {
+    return [];
+  }
+}
+
+export function saveGameRecord(record: GameRecord): void {
+  try {
+    const history = loadGameHistory();
+    history.unshift(record);
+    if (history.length > MAX_HISTORY) history.length = MAX_HISTORY;
+    localStorage.setItem(GAME_HISTORY_KEY, JSON.stringify(history));
+  } catch {}
+}
+
+export function clearGameHistory(): void {
+  localStorage.removeItem(GAME_HISTORY_KEY);
 }

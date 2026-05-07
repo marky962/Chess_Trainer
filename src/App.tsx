@@ -27,7 +27,7 @@ export default function App() {
 
       <main className="app-main">
         {mode === 'dashboard' && (
-          <Dashboard progress={progress} onReset={handleReset} />
+          <Dashboard progress={progress} onReset={handleReset} onModeChange={setMode} />
         )}
         {mode === 'tactics' && (
           <TacticsTrainer progress={progress} onAttempt={recordPuzzleAttempt} />

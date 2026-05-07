@@ -2,13 +2,14 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Chessboard } from 'react-chessboard';
 import type { Arrow } from 'react-chessboard/dist/chessboard/types';
 import { Chess } from 'chess.js';
-import { GameTrainerStats } from '../types';
+import { GameTrainerStats, MistakeRecord, GameRecord } from '../types';
 import {
   getAIMove, analyzePosition, explainMove, SKILL_LABELS, SKILL_COLORS,
   QUALITY_LABEL, QUALITY_COLOR, PositionAnalysis, MoveQuality, calculateAccuracy,
   AIPersonality, getRandomPersonality, PERSONALITY_NAMES, PERSONALITY_DESCRIPTIONS, PERSONALITY_COLORS,
+  categorizeMistake, phaseFromHalfMove,
 } from '../utils/chessAI';
-import { loadGameStats, saveGameStats } from '../utils/storage';
+import { loadGameStats, saveGameStats, saveGameRecord } from '../utils/storage';
 
 type GameStatus = 'setup' | 'playing' | 'ended' | 'review' | 'drill';
 type GameResult = 'win' | 'loss' | 'draw';
@@ -75,6 +76,7 @@ export default function FullGameTrainer() {
   const [analysisResults, setAnalysisResults] = useState<PositionAnalysis[]>([]);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analyzeProgress, setAnalyzeProgress] = useState(0);
+  const [gameMistakeRecords, setGameMistakeRecords] = useState<MistakeRecord[]>([]);
 
   // Live evaluation bar
   const [liveEval, setLiveEval] = useState<number | null>(null);
@@ -253,6 +255,7 @@ export default function FullGameTrainer() {
     setAnalysisResults([]);
     setAccuracy(null);
     setDrillPositions([]);
+    setGameMistakeRecords([]);
 
     setTimeout(() => {
       const results: PositionAnalysis[] = [];
@@ -264,18 +267,38 @@ export default function FullGameTrainer() {
       }
       setAnalysisResults(results);
 
-      // Accuracy
       const movesColors = gameMoves.map(m => m.color);
-      setAccuracy(calculateAccuracy(results, movesColors, playerColor));
+      const gameAccuracy = calculateAccuracy(results, movesColors, playerColor);
+      setAccuracy(gameAccuracy);
 
-      // Drill positions: player mistakes and blunders only
+      // Phase accuracy helpers
+      const phaseAccuracy = (['opening', 'middlegame', 'endgame'] as const).reduce((acc, phase) => {
+        const phaseResults = results.filter((_, i) => phaseFromHalfMove(i) === phase);
+        const phaseColors = movesColors.filter((_, i) => phaseFromHalfMove(i) === phase);
+        acc[phase] = calculateAccuracy(phaseResults, phaseColors, playerColor);
+        return acc;
+      }, {} as { opening: number | null; middlegame: number | null; endgame: number | null });
+
+      // Mistake records with weakness categorization
+      const mistakeRecords: MistakeRecord[] = [];
       const drills: DrillPosition[] = [];
+
       for (let i = 0; i < gameMoves.length; i++) {
         const move = gameMoves[i];
         const r = results[i];
-        if (move.color === playerColor &&
-            (r.quality === 'mistake' || r.quality === 'blunder') &&
-            r.bestMove) {
+        const isPlayerMove = move.color === playerColor;
+
+        if (isPlayerMove && r.bestMove &&
+            (r.quality === 'inaccuracy' || r.quality === 'mistake' || r.quality === 'blunder')) {
+          mistakeRecords.push({
+            type: categorizeMistake(new Chess(gamePositions[i]), { from: move.from, to: move.to }, r.bestMove, i),
+            severity: r.quality as 'blunder' | 'mistake' | 'inaccuracy',
+            phase: phaseFromHalfMove(i),
+            moveNumber: Math.floor(i / 2) + 1,
+          });
+        }
+
+        if (isPlayerMove && (r.quality === 'mistake' || r.quality === 'blunder') && r.bestMove) {
           drills.push({
             fen: gamePositions[i],
             bestMove: r.bestMove,
@@ -285,10 +308,28 @@ export default function FullGameTrainer() {
           });
         }
       }
+
+      setGameMistakeRecords(mistakeRecords);
       setDrillPositions(drills);
+
+      // Persist game record (skip trainer mode games)
+      if (!trainerMode && result) {
+        const record: GameRecord = {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          date: Date.now(),
+          result,
+          playerColor,
+          accuracy: gameAccuracy,
+          totalMoves: gameMoves.length,
+          mistakes: mistakeRecords,
+          phaseAccuracy,
+        };
+        saveGameRecord(record);
+      }
+
       setIsAnalyzing(false);
     }, 60);
-  }, [gamePositions, gameMoves, playerColor]);
+  }, [gamePositions, gameMoves, playerColor, trainerMode, result]);
 
   // ── Drill functions ───────────────────────────────────────────────────────
   const startDrill = () => {
@@ -1070,6 +1111,48 @@ export default function FullGameTrainer() {
               </div>
             )}
           </div>
+
+          {/* Weakness summary */}
+          {!isAnalyzing && gameMistakeRecords.length > 0 && (() => {
+            const counts: Record<string, number> = {};
+            for (const m of gameMistakeRecords) counts[m.type] = (counts[m.type] ?? 0) + 1;
+            const sorted = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+            const LABELS: Record<string, { label: string; color: string; tip: string }> = {
+              hung_piece:      { label: 'Hanging Pieces',    color: '#ef4444', tip: 'Check your pieces are safe before each move' },
+              missed_tactic:   { label: 'Missed Tactics',    color: '#f97316', tip: 'Scan for captures, checks, and forks' },
+              missed_mate:     { label: 'Missed Checkmate',  color: '#a855f7', tip: 'Calculate forcing sequences to the end' },
+              opening_mistake: { label: 'Opening Errors',    color: '#eab308', tip: 'Study key opening lines to avoid early mistakes' },
+              endgame_mistake: { label: 'Endgame Errors',    color: '#3b82f6', tip: 'Practice endgame technique in the Endgame Trainer' },
+              positional:      { label: 'Positional Errors', color: '#94a3b8', tip: 'Use Trainer Mode to learn strong positional ideas' },
+            };
+            const top = sorted[0];
+            const topInfo = LABELS[top[0]];
+            return (
+              <div className="panel-card">
+                <h4 style={{ marginBottom: '0.6rem' }}>This Game's Weaknesses</h4>
+                {sorted.slice(0, 4).map(([type, count]) => {
+                  const info = LABELS[type] ?? { label: type, color: '#94a3b8', tip: '' };
+                  const pct = Math.round((count / gameMistakeRecords.length) * 100);
+                  return (
+                    <div key={type} style={{ marginBottom: '0.45rem' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.15rem' }}>
+                        <span style={{ fontSize: '0.75rem', color: info.color, fontWeight: 600 }}>{info.label}</span>
+                        <span style={{ fontSize: '0.7rem', color: '#64748b' }}>{count}</span>
+                      </div>
+                      <div style={{ height: '4px', background: 'rgba(255,255,255,0.06)', borderRadius: '2px' }}>
+                        <div style={{ height: '100%', width: `${pct}%`, background: info.color, borderRadius: '2px', transition: 'width 0.4s' }} />
+                      </div>
+                    </div>
+                  );
+                })}
+                {topInfo && (
+                  <p className="skill-sub" style={{ marginTop: '0.5rem', lineHeight: 1.5 }}>
+                    <strong style={{ color: topInfo.color }}>Focus:</strong> {topInfo.tip}
+                  </p>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Legend */}
           {!isAnalyzing && analysisResults.length > 0 && (

@@ -58,3 +58,35 @@ export interface GameTrainerStats {
   losses: number;
   draws: number;
 }
+
+export type MistakeType =
+  | 'hung_piece'
+  | 'missed_tactic'
+  | 'missed_mate'
+  | 'opening_mistake'
+  | 'endgame_mistake'
+  | 'positional';
+
+export type GamePhase = 'opening' | 'middlegame' | 'endgame';
+
+export interface MistakeRecord {
+  type: MistakeType;
+  severity: 'blunder' | 'mistake' | 'inaccuracy';
+  phase: GamePhase;
+  moveNumber: number;
+}
+
+export interface GameRecord {
+  id: string;
+  date: number;
+  result: 'win' | 'loss' | 'draw';
+  playerColor: 'w' | 'b';
+  accuracy: number | null;
+  totalMoves: number;
+  mistakes: MistakeRecord[];
+  phaseAccuracy: {
+    opening: number | null;
+    middlegame: number | null;
+    endgame: number | null;
+  };
+}

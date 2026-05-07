@@ -1,4 +1,5 @@
 import { Chess } from 'chess.js';
+import type { MistakeType, GamePhase } from '../types';
 
 const PIECE_VALUES: Record<string, number> = {
   p: 100, n: 320, b: 330, r: 500, q: 900, k: 20000,
@@ -257,11 +258,14 @@ function evaluate(chess: Chess, w: EvalWeights = NEUTRAL_WEIGHTS): number {
   let material = 0;
   let pstScore = 0;
 
-  // Track pawn files and king positions for structural evaluation
+  // Track pawn files, king positions, rooks and bishops for structural evaluation
   const wPawnFiles = new Array(8).fill(0) as number[];
   const bPawnFiles = new Array(8).fill(0) as number[];
-  const wPawns: [number, number][] = [];   // [r, f] using board indices
+  const wPawns: [number, number][] = [];
   const bPawns: [number, number][] = [];
+  const wRooks: [number, number][] = [];
+  const bRooks: [number, number][] = [];
+  let wBishops = 0, bBishops = 0;
   let wKingR = 0, wKingF = 4;
   let bKingR = 7, bKingF = 4;
 
@@ -275,11 +279,15 @@ function evaluate(chess: Chess, w: EvalWeights = NEUTRAL_WEIGHTS): number {
         material += val;
         pstScore += pstVal(p, sq);
         if (p.type === 'p') { wPawnFiles[f]++; wPawns.push([r, f]); }
+        if (p.type === 'r') wRooks.push([r, f]);
+        if (p.type === 'b') wBishops++;
         if (p.type === 'k') { wKingR = r; wKingF = f; }
       } else {
         material -= val;
         pstScore -= pstVal(p, sq);
         if (p.type === 'p') { bPawnFiles[f]++; bPawns.push([r, f]); }
+        if (p.type === 'r') bRooks.push([r, f]);
+        if (p.type === 'b') bBishops++;
         if (p.type === 'k') { bKingR = r; bKingF = f; }
       }
     }
@@ -340,7 +348,38 @@ function evaluate(chess: Chess, w: EvalWeights = NEUTRAL_WEIGHTS): number {
     }
   }
 
-  return material + w.pst * pstScore + w.pawnStructure * pawnScore + w.kingSafety * kingSafetyScore;
+  // ── Rook activity + bishop pair ──
+  let pieceActivityScore = 0;
+
+  for (const [r, f] of wRooks) {
+    if (!wPawnFiles[f] && !bPawnFiles[f]) pieceActivityScore += 20; // open file
+    else if (!wPawnFiles[f]) pieceActivityScore += 10;              // semi-open file
+    if (r === 6) pieceActivityScore += 25;                          // rook on 7th rank
+  }
+  for (const [r, f] of bRooks) {
+    if (!wPawnFiles[f] && !bPawnFiles[f]) pieceActivityScore -= 20;
+    else if (!bPawnFiles[f]) pieceActivityScore -= 10;
+    if (r === 1) pieceActivityScore -= 25;                          // rook on 2nd rank
+  }
+
+  // Bishop pair bonus — two bishops are a long-term structural advantage
+  if (wBishops >= 2) pieceActivityScore += 50;
+  if (bBishops >= 2) pieceActivityScore -= 50;
+
+  // King activity in endgame — when material is low, king should centralise
+  const nonKingMaterial = Object.values(PIECE_VALUES)
+    .filter((_, i) => Object.keys(PIECE_VALUES)[i] !== 'k')
+    .reduce((sum, v) => sum + v, 0); // total possible material (approximation for scaling)
+  void nonKingMaterial; // unused — using simpler heuristic below
+  const pieceCount = wRooks.length + bRooks.length + wBishops + bBishops;
+  if (pieceCount <= 4) {
+    // Endgame: reward king centrality (distance from centre d4/d5/e4/e5)
+    const wKingDist = Math.max(Math.abs(wKingF - 3.5), Math.abs(wKingR - 3.5));
+    const bKingDist = Math.max(Math.abs(bKingF - 3.5), Math.abs(bKingR - 3.5));
+    pieceActivityScore += Math.round((bKingDist - wKingDist) * 10);
+  }
+
+  return material + w.pst * pstScore + w.pawnStructure * (pawnScore + pieceActivityScore) + w.kingSafety * kingSafetyScore;
 }
 
 function orderedMoves(chess: Chess) {
@@ -351,6 +390,47 @@ function orderedMoves(chess: Chess) {
   });
 }
 
+// Quiescence search — extends at captures to avoid the horizon effect.
+// Prevents the engine from making positional blunders that result in immediate material loss.
+function quiesce(
+  chess: Chess,
+  alpha: number,
+  beta: number,
+  maximizing: boolean,
+  w: EvalWeights = NEUTRAL_WEIGHTS,
+  depth = 4,
+): number {
+  if (chess.isGameOver() || depth === 0) return evaluate(chess, w);
+  const standPat = evaluate(chess, w);
+  if (maximizing) {
+    if (standPat >= beta) return beta;
+    alpha = Math.max(alpha, standPat);
+  } else {
+    if (standPat <= alpha) return alpha;
+    beta = Math.min(beta, standPat);
+  }
+  const caps = chess.moves({ verbose: true })
+    .filter(m => m.captured)
+    .sort((a, b) => {
+      const av = (PIECE_VALUES[a.captured as string] ?? 0) - (PIECE_VALUES[a.piece] ?? 0) / 10;
+      const bv = (PIECE_VALUES[b.captured as string] ?? 0) - (PIECE_VALUES[b.piece] ?? 0) / 10;
+      return bv - av;
+    });
+  for (const m of caps) {
+    chess.move(m);
+    const score = quiesce(chess, alpha, beta, !maximizing, w, depth - 1);
+    chess.undo();
+    if (maximizing) {
+      if (score >= beta) return beta;
+      alpha = Math.max(alpha, score);
+    } else {
+      if (score <= alpha) return alpha;
+      beta = Math.min(beta, score);
+    }
+  }
+  return maximizing ? alpha : beta;
+}
+
 function minimax(
   chess: Chess,
   depth: number,
@@ -358,13 +438,15 @@ function minimax(
   beta: number,
   maximizing: boolean,
   w: EvalWeights = NEUTRAL_WEIGHTS,
+  qSearch = false,
 ): number {
-  if (depth === 0 || chess.isGameOver()) return evaluate(chess, w);
+  if (chess.isGameOver()) return evaluate(chess, w);
+  if (depth === 0) return qSearch ? quiesce(chess, alpha, beta, maximizing, w) : evaluate(chess, w);
   if (maximizing) {
     let best = -Infinity;
     for (const m of orderedMoves(chess)) {
       chess.move(m);
-      best = Math.max(best, minimax(chess, depth - 1, alpha, beta, false, w));
+      best = Math.max(best, minimax(chess, depth - 1, alpha, beta, false, w, qSearch));
       chess.undo();
       alpha = Math.max(alpha, best);
       if (beta <= alpha) break;
@@ -374,7 +456,7 @@ function minimax(
     let best = Infinity;
     for (const m of orderedMoves(chess)) {
       chess.move(m);
-      best = Math.min(best, minimax(chess, depth - 1, alpha, beta, true, w));
+      best = Math.min(best, minimax(chess, depth - 1, alpha, beta, true, w, qSearch));
       chess.undo();
       beta = Math.min(beta, best);
       if (beta <= alpha) break;
@@ -407,12 +489,14 @@ export function getAIMove(
     return { from: m.from, to: m.to, promotion: m.promotion ?? 'q' };
   }
 
-  const depth = skillLevel <= 2 ? 1 : skillLevel <= 3 ? 2 : 3;
+  // Depth by skill level; quiescence search enabled for level 3+ to avoid horizon-effect blunders
+  const depth = skillLevel <= 2 ? 1 : skillLevel === 3 ? 2 : skillLevel === 4 ? 3 : 4;
+  const qSearch = skillLevel >= 3;
   const weights = PERSONALITY_WEIGHTS[personality];
 
   const scored = moves.map((m) => {
     chess.move(m);
-    const score = minimax(chess, depth - 1, -Infinity, Infinity, !aiIsWhite, weights);
+    const score = minimax(chess, depth - 1, -Infinity, Infinity, !aiIsWhite, weights, qSearch);
     chess.undo();
     return { m, score };
   });
@@ -601,6 +685,43 @@ export function explainMove(chess: Chess, move: AIMove): string {
 }
 
 // ── Accuracy ──────────────────────────────────────────────────────────────────
+
+export function phaseFromHalfMove(halfMoveIndex: number): GamePhase {
+  const fullMove = Math.floor(halfMoveIndex / 2) + 1;
+  if (fullMove <= 10) return 'opening';
+  if (fullMove <= 30) return 'middlegame';
+  return 'endgame';
+}
+
+export function categorizeMistake(
+  chess: Chess,
+  playedMove: { from: string; to: string },
+  bestMove: { from: string; to: string },
+  halfMoveIndex: number,
+): MistakeType {
+  const fullMove = Math.floor(halfMoveIndex / 2) + 1;
+
+  try {
+    const bestTmp = new Chess(chess.fen());
+    const bestM = bestTmp.move({ from: bestMove.from, to: bestMove.to, promotion: 'q' });
+    if (bestTmp.isCheckmate()) return 'missed_mate';
+    if (bestM?.captured || bestTmp.isCheck()) return 'missed_tactic';
+  } catch {}
+
+  try {
+    const playedTmp = new Chess(chess.fen());
+    playedTmp.move({ from: playedMove.from, to: playedMove.to, promotion: 'q' });
+    const caps = playedTmp.moves({ verbose: true }).filter(m => m.captured);
+    for (const cap of caps) {
+      const gain = (PIECE_VALUES[cap.captured as string] ?? 0) - (PIECE_VALUES[cap.piece] ?? 0);
+      if (gain > 0) return 'hung_piece';
+    }
+  } catch {}
+
+  if (fullMove <= 10) return 'opening_mistake';
+  if (fullMove >= 31) return 'endgame_mistake';
+  return 'positional';
+}
 
 // Returns 0–100 game accuracy for one player using a winrate-based formula
 // (similar to Chess.com: 103.1668 * exp(-0.04354 * avgCpLoss) - 3.1669).
